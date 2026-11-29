@@ -31,7 +31,7 @@ pub use boolean_expr::{BooleanExpr, BooleanOp, ComparisonOp};
 pub use extensions::SimpleExtensions;
 pub use file::ExtensionFile;
 pub use registry::Registry;
-pub use return_type::{IntegerAssignment, ReturnType};
+pub use return_type::{Assignment, AssignmentValue, ReturnType};
 pub use scalar_functions::{
     Impl as ScalarFunctionImpl, NullabilityHandling, Options, ScalarFunction, VariadicBehavior,
 };
