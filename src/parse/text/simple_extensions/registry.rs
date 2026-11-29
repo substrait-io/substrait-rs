@@ -722,6 +722,36 @@ scalar_functions:
     }
 
     #[test]
+    fn nullable_type_assignments_do_not_discard_supported_functions() {
+        for return_type in ["T = point?\nlist<T>", "T = (point?)\nlist<T>"] {
+            let mut raw = extension_with_custom_type_reference(
+                "extension:example.com:unsupported",
+                "unsupported",
+                return_type,
+                vec![],
+            );
+            let mut supported = raw.scalar_functions[0].clone();
+            supported.name = "supported".into();
+            supported.impls[0].return_ = crate::text::simple_extensions::ReturnValue(
+                crate::text::simple_extensions::Type::String("i32".into()),
+            );
+            raw.scalar_functions.push(supported);
+
+            let file = ExtensionFile::create(raw).unwrap();
+            assert!(
+                file.extension()
+                    .get_scalar_function("unsupported")
+                    .is_none(),
+                "{return_type}"
+            );
+            assert!(
+                file.extension().get_scalar_function("supported").is_some(),
+                "{return_type}"
+            );
+        }
+    }
+
+    #[test]
     fn test_multiline_return_is_retained() {
         use super::super::{
             Assignment, AssignmentValue, IntegerParameter, NumericFunction, ReturnType, Type,

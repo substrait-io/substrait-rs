@@ -220,6 +220,9 @@ impl<'a> TreeConverter<'a> {
             | ExprContextAll::NotExprContext(_) => Err(
                 TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
             ),
+            ExprContextAll::ParameterNameContext(name) if name.QMark().is_some() => Err(
+                TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
+            ),
             _ => self.integer_expr(expr).map(AssignmentValue::Integer),
         }
     }
@@ -527,11 +530,29 @@ mod tests {
 
     #[test]
     fn non_integer_assignments_are_unsupported() {
-        for source in ["T = i32\nlist<T>", "is_wide = P > 18\ndecimal<18, 0>"] {
+        for source in [
+            "T = i32\nlist<T>",
+            "T = point?\nlist<T>",
+            "T = (point?)\nlist<T>",
+            "is_wide = P > 18\ndecimal<18, 0>",
+        ] {
             assert!(
                 matches!(
                     parse_return_type(source),
                     Err(TypeParseError::UnsupportedNumericExpression(_))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn nullable_names_in_numeric_positions_are_errors() {
+        for source in ["varchar<P?>", "P = point? + 1\nvarchar<P>"] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(TypeParseError::ExpectedInteger(_))
                 ),
                 "{source}"
             );
