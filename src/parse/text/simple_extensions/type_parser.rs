@@ -23,7 +23,7 @@ use antlr4rust::token::Token;
 use antlr4rust::token_factory::TokenFactory;
 use antlr4rust::tree::TerminalNode;
 use antlr4rust::{InputStream, TidExt};
-use substrait_antlr::substrait_type::substraittypeparser::*;
+use substrait_antlr::substrait_type::substraittypeparser::{self as tokens, *};
 use substrait_antlr::substrait_type::{SubstraitTypeLexer, SubstraitTypeParser};
 
 use super::type_ast::{TypeExpr, TypeExprParam, TypeParseError};
@@ -176,10 +176,15 @@ impl<'a> TreeConverter<'a> {
                 self.integer_expr(&grouped.expr().expect("parentheses contain an expression"))
             }
             ExprContextAll::AddSubContext(binary) => self.binary_expr(
-                if binary.Plus().is_some() {
-                    BinaryOp::Add
-                } else {
-                    BinaryOp::Subtract
+                match binary
+                    .op
+                    .as_ref()
+                    .expect("binary expression has an operator")
+                    .get_token_type()
+                {
+                    tokens::SubstraitType_Plus => BinaryOp::Add,
+                    tokens::SubstraitType_Minus => BinaryOp::Subtract,
+                    _ => unreachable!("AddSub contains only + or -"),
                 },
                 binary
                     .left
@@ -191,10 +196,15 @@ impl<'a> TreeConverter<'a> {
                     .expect("binary expression has a right operand"),
             ),
             ExprContextAll::MulDivContext(binary) => self.binary_expr(
-                if binary.Asterisk().is_some() {
-                    BinaryOp::Multiply
-                } else {
-                    BinaryOp::Divide
+                match binary
+                    .op
+                    .as_ref()
+                    .expect("binary expression has an operator")
+                    .get_token_type()
+                {
+                    tokens::SubstraitType_Asterisk => BinaryOp::Multiply,
+                    tokens::SubstraitType_ForwardSlash => BinaryOp::Divide,
+                    _ => unreachable!("MulDiv contains only * or /"),
                 },
                 binary
                     .left
