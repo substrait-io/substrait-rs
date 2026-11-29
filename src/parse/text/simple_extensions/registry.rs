@@ -376,6 +376,7 @@ scalar_functions:
                     kind: TypeKind::Variable { id },
                     nullable
                 }
+                .into()
             );
 
             let ArgumentsItem::ValueArgument(argument) = function.impls[0].args[0].clone() else {
@@ -426,6 +427,7 @@ scalar_functions:
                 },
                 false
             )
+            .into()
         );
     }
 
@@ -459,7 +461,8 @@ scalar_functions:
                         scale: IntegerParameter::Literal(0),
                     },
                     false
-                ),
+                )
+                .into(),
                 "{name}"
             );
         }
@@ -486,6 +489,7 @@ scalar_functions:
                 ),
                 false,
             )
+            .into()
         );
     }
 
@@ -517,6 +521,7 @@ scalar_functions:
                 },
                 false,
             )
+            .into()
         );
     }
 
@@ -539,7 +544,7 @@ scalar_functions:
         let function = registry.get_scalar_function(&urn, "wrap_field").unwrap();
         assert_eq!(
             function.impls[0].return_type,
-            Type::list(Type::new(TypeKind::Variable { id: 1 }, false), false)
+            Type::list(Type::new(TypeKind::Variable { id: 1 }, false), false).into()
         );
         let ArgumentsItem::ValueArgument(argument) = function.impls[0].args[0].clone() else {
             panic!("expected value argument");
@@ -655,7 +660,7 @@ scalar_functions:
     #[test]
     fn integer_parameter_requires_an_argument_name() {
         use super::super::type_ast::TypeParseError;
-        use super::super::{IntegerParameter, TypeKind};
+        use super::super::{IntegerParameter, ReturnType, Type, TypeKind};
 
         let raw = extension_with_custom_type_reference(
             "extension:example.com:argument_reference",
@@ -669,11 +674,17 @@ scalar_functions:
             .get_scalar_function("argument_reference")
             .unwrap();
         assert_eq!(
-            function.impls[0].return_type.kind,
-            TypeKind::VarChar {
-                length: IntegerParameter::ValueArgumentReference {
-                    name: "length".into()
-                },
+            function.impls[0].return_type,
+            ReturnType {
+                assignments: vec![],
+                return_type: Type::new(
+                    TypeKind::VarChar {
+                        length: IntegerParameter::ValueArgumentReference {
+                            name: "length".into()
+                        },
+                    },
+                    false,
+                ),
             },
         );
 
@@ -761,7 +772,96 @@ scalar_functions:
         );
 
         assert_eq!(function.impls.len(), 1);
-        assert_eq!(function.impls[0].return_type, expected);
+        assert_eq!(function.impls[0].return_type, expected.into());
+    }
+
+    #[test]
+    fn test_multiline_return_validates_type_references() {
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:derivations",
+            "derive",
+            "precision = min(P + 1, 38)\nmap<varchar<precision>, u!missing>",
+            vec![],
+        );
+        assert!(matches!(ExtensionFile::create(raw),
+            Err(SimpleExtensionsError::UnresolvedTypeReference { type_name }) if type_name == "missing"
+        ));
+    }
+
+    #[test]
+    fn nullable_type_assignments_do_not_discard_supported_functions() {
+        for return_type in ["T = point?\nlist<T>", "T = (point?)\nlist<T>"] {
+            let mut raw = extension_with_custom_type_reference(
+                "extension:example.com:unsupported",
+                "unsupported",
+                return_type,
+                vec![],
+            );
+            let mut supported = raw.scalar_functions[0].clone();
+            supported.name = "supported".into();
+            supported.impls[0].return_ = crate::text::simple_extensions::ReturnValue(
+                crate::text::simple_extensions::Type::String("i32".into()),
+            );
+            raw.scalar_functions.push(supported);
+
+            let file = ExtensionFile::create(raw).unwrap();
+            assert!(
+                file.extension()
+                    .get_scalar_function("unsupported")
+                    .is_none(),
+                "{return_type}"
+            );
+            assert!(
+                file.extension().get_scalar_function("supported").is_some(),
+                "{return_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_multiline_return_is_retained() {
+        use super::super::{
+            Assignment, AssignmentValue, IntegerParameter, NumericFunction, ReturnType, Type,
+            TypeKind,
+        };
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:derivations",
+            "derive",
+            "precision = min(P, 38)\ndecimal<precision, 0>",
+            vec![],
+        );
+        let file = ExtensionFile::create(raw).unwrap();
+        let function = file.extension().get_scalar_function("derive").unwrap();
+        assert_eq!(function.impls.len(), 1);
+        let ReturnType {
+            assignments,
+            return_type,
+        } = &function.impls[0].return_type;
+        let precision = IntegerParameter::Call {
+            function: NumericFunction::Min,
+            arguments: vec![
+                IntegerParameter::Variable("P".into()),
+                IntegerParameter::Literal(38),
+            ],
+        };
+        assert_eq!(
+            assignments,
+            &vec![Assignment {
+                name: "precision".into(),
+                value: AssignmentValue::Integer(precision)
+            }]
+        );
+        assert_eq!(
+            return_type,
+            &Type::new(
+                TypeKind::Decimal {
+                    precision: IntegerParameter::Variable("precision".into()),
+                    scale: IntegerParameter::Literal(0),
+                },
+                false,
+            )
+        );
     }
 
     #[cfg(feature = "extensions")]
@@ -833,7 +933,7 @@ scalar_functions:
             session_dependent: false,
             deterministic: true,
             nullability: NullabilityHandling::Mirror,
-            return_type: Type::new(TypeKind::I8, false),
+            return_type: Type::new(TypeKind::I8, false).into(),
             implementation: HashMap::new(),
         };
 
