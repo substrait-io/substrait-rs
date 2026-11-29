@@ -167,33 +167,10 @@ impl<'a> TreeConverter<'a> {
                 return self
                     .expr_as_type(&grouped.expr().expect("parentheses contain an expression"));
             }
-            ExprContextAll::TernaryContext(conditional) => {
-                self.boolean_expr(
-                    conditional
-                        .ifExpr
-                        .as_ref()
-                        .expect("conditional has a condition"),
-                )?;
-                let then_value = self.expr(
-                    conditional
-                        .thenExpr
-                        .as_ref()
-                        .expect("conditional has a true branch"),
-                )?;
-                let else_value = self.expr(
-                    conditional
-                        .elseExpr
-                        .as_ref()
-                        .expect("conditional has a false branch"),
-                )?;
-                if matches!(
-                    (then_value, else_value),
-                    (TypeExprParam::Type(_), TypeExprParam::Type(_))
-                ) {
-                    return Err(TypeParseError::UnsupportedNumericExpression(
-                        self.source.to_string(),
-                    ));
-                }
+            ExprContextAll::TernaryContext(_) if self.is_type_expression(expr)? => {
+                return Err(TypeParseError::UnsupportedNumericExpression(
+                    self.source.to_string(),
+                ));
             }
             _ => {}
         }
@@ -243,6 +220,38 @@ impl<'a> TreeConverter<'a> {
         }
     }
 
+    fn is_type_expression(&self, expr: &ExprContextAll<'a>) -> Result<bool, TypeParseError> {
+        match expr {
+            ExprContextAll::TypeLiteralContext(_) => Ok(true),
+            ExprContextAll::ParameterNameContext(name) => Ok(name.QMark().is_some()),
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                self.is_type_expression(&grouped.expr().expect("parentheses contain an expression"))
+            }
+            ExprContextAll::TernaryContext(conditional) => {
+                self.boolean_expr(
+                    conditional
+                        .ifExpr
+                        .as_ref()
+                        .expect("conditional has a condition"),
+                )?;
+                let then_is_type = self.is_type_expression(
+                    conditional
+                        .thenExpr
+                        .as_ref()
+                        .expect("conditional has a true branch"),
+                )?;
+                let else_is_type = self.is_type_expression(
+                    conditional
+                        .elseExpr
+                        .as_ref()
+                        .expect("conditional has a false branch"),
+                )?;
+                Ok(then_is_type && else_is_type)
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn assignment_value(
         &self,
         expr: &ExprContextAll<'a>,
@@ -260,6 +269,9 @@ impl<'a> TreeConverter<'a> {
                 TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
             ),
             ExprContextAll::ParameterNameContext(name) if name.QMark().is_some() => Err(
+                TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
+            ),
+            ExprContextAll::TernaryContext(_) if self.is_type_expression(expr)? => Err(
                 TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
             ),
             _ => self.integer_expr(expr).map(AssignmentValue::Integer),
@@ -638,7 +650,12 @@ mod tests {
 
     #[test]
     fn type_valued_return_conditionals_are_unsupported() {
-        for source in ["1 > 0 ? i32 : i64", "(1 > 0 ? i32 : i64)"] {
+        for source in [
+            "1 > 0 ? i32 : i64",
+            "(1 > 0 ? i32 : i64)",
+            "1 > 0 ? (1 > 0 ? i32 : i64) : i64",
+            "1 > 0 ? i32 : (1 > 0 ? i32 : i64)",
+        ] {
             assert!(
                 matches!(
                     parse_return_type(source),
@@ -655,6 +672,8 @@ mod tests {
             "varchar<i32>",
             "varchar<1 > 0 ? i32 : i64>",
             "1 > 0 ? i32 : 2",
+            "T = 1 > 0 ? i32 : 2\nlist<T>",
+            "varchar<1 > 0 ? (1 > 0 ? i32 : i64) : i64>",
         ] {
             assert!(
                 matches!(
@@ -672,6 +691,9 @@ mod tests {
             "T = i32\nlist<T>",
             "T = point?\nlist<T>",
             "T = (point?)\nlist<T>",
+            "T = 1 > 0 ? i32 : i64\nlist<T>",
+            "T = (1 > 0 ? i32 : i64)\nlist<T>",
+            "T = 1 > 0 ? (1 > 0 ? i32 : i64) : i64\nlist<T>",
             "is_wide = P > 18\ndecimal<18, 0>",
         ] {
             assert!(
