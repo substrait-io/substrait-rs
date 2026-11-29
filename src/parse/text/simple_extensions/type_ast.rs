@@ -59,6 +59,14 @@ pub enum TypeParseError {
     ExpectedType(String),
     #[error("expected an integer expression: {0}")]
     ExpectedInteger(String),
+    #[error("expected a function argument name: {0}")]
+    ExpectedArgumentName(String),
+    #[error("{function} expects {expected} arguments, got {actual}")]
+    InvalidArgumentCount {
+        function: String,
+        expected: usize,
+        actual: usize,
+    },
     #[error("integer literal does not fit in an i64: {0}")]
     InvalidInteger(String),
     #[error("syntax error at column {column}: {message}")]

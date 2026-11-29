@@ -27,7 +27,7 @@ use substrait_antlr::substrait_type::substraittypeparser::{self as tokens, *};
 use substrait_antlr::substrait_type::{SubstraitTypeLexer, SubstraitTypeParser};
 
 use super::type_ast::{TypeExpr, TypeExprParam, TypeParseError};
-use super::types::{BinaryOp, CustomType, IntegerParameter, TypeKind};
+use super::types::{BinaryOp, CustomType, IntegerParameter, NumericFunction, TypeKind};
 
 /// Parse one complete type, rejecting any tokens left after it.
 /// For example, `list<i32>` succeeds, but `list<i32> i64` does not.
@@ -153,7 +153,9 @@ impl<'a> TreeConverter<'a> {
                     .expr()
                     .expect("#ParenExpression wraps an expr"),
             ),
-            ExprContextAll::AddSubContext(_) | ExprContextAll::MulDivContext(_) => {
+            ExprContextAll::AddSubContext(_)
+            | ExprContextAll::MulDivContext(_)
+            | ExprContextAll::FunctionCallContext(_) => {
                 self.integer_expr(expr).map(TypeExprParam::Integer)
             }
             _ => Err(TypeParseError::UnsupportedNumericExpression(
@@ -215,6 +217,58 @@ impl<'a> TreeConverter<'a> {
                     .as_ref()
                     .expect("binary expression has a right operand"),
             ),
+            ExprContextAll::FunctionCallContext(call) => {
+                let name = self.terminal_text(&call.Identifier().expect("call has a name"));
+                let arguments = call.expr_all();
+                if name.eq_ignore_ascii_case("integer_parameter") {
+                    if arguments.len() != 1 {
+                        return Err(TypeParseError::InvalidArgumentCount {
+                            function: name.to_string(),
+                            expected: 1,
+                            actual: arguments.len(),
+                        });
+                    }
+                    return match arguments[0].as_ref() {
+                        ExprContextAll::ParameterNameContext(argument)
+                            if argument.QMark().is_none() =>
+                        {
+                            let name = self.terminal_text(
+                                &argument.Identifier().expect("parameter has a name"),
+                            );
+                            Ok(IntegerParameter::ValueArgumentReference {
+                                name: name.to_string(),
+                            })
+                        }
+                        _ => Err(TypeParseError::ExpectedArgumentName(
+                            self.source.to_string(),
+                        )),
+                    };
+                }
+                let function = match name.to_ascii_lowercase().as_str() {
+                    "min" => NumericFunction::Min,
+                    "max" => NumericFunction::Max,
+                    _ => {
+                        return Err(TypeParseError::UnsupportedNumericExpression(
+                            self.source.to_string(),
+                        ));
+                    }
+                };
+                if arguments.len() != 2 {
+                    return Err(TypeParseError::InvalidArgumentCount {
+                        function: name.to_string(),
+                        expected: 2,
+                        actual: arguments.len(),
+                    });
+                }
+                let arguments = arguments
+                    .iter()
+                    .map(|expr| self.integer_expr(expr))
+                    .collect::<Result<_, _>>()?;
+                Ok(IntegerParameter::Call {
+                    function,
+                    arguments,
+                })
+            }
             ExprContextAll::TypeLiteralContext(_) | ExprContextAll::ParameterNameContext(_) => {
                 Err(TypeParseError::ExpectedInteger(self.source.to_string()))
             }
@@ -442,6 +496,118 @@ mod tests {
     use super::*;
 
     #[test]
+    fn calls_retain_function_and_ordered_arguments() {
+        assert_eq!(
+            parse_integer_parameter("MAX(P, 2)").unwrap(),
+            IntegerParameter::Call {
+                function: NumericFunction::Max,
+                arguments: vec![
+                    IntegerParameter::Variable("P".into()),
+                    IntegerParameter::Literal(2)
+                ],
+            }
+        );
+        for source in [
+            "min(max(P - S, 2) + 1, 38)",
+            "min(P * 2, 38) / max(S, 1)",
+            "P * min(S / 2, 6)",
+            "integer_parameter(precision)",
+        ] {
+            let expression = parse_integer_parameter(source).unwrap();
+            assert_eq!(
+                parse_integer_parameter(&expression.to_string()).unwrap(),
+                expression
+            );
+        }
+        for source in ["max(i32, 2)", "max(any1, 2)", "unknown(P)"] {
+            assert!(parse_integer_parameter(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn integer_parameter_retains_an_argument_name_instead_of_an_integer_expression() {
+        for source in [
+            "integer_parameter(precision)",
+            "INTEGER_PARAMETER(precision)",
+        ] {
+            let reference = parse_integer_parameter(source).unwrap();
+            assert_eq!(
+                reference,
+                IntegerParameter::ValueArgumentReference {
+                    name: "precision".into(),
+                },
+            );
+            assert!(!reference.is_concrete());
+            assert_eq!(reference.to_string(), "integer_parameter(precision)");
+            assert_eq!(
+                parse_integer_parameter(&reference.to_string()).unwrap(),
+                reference
+            );
+            assert_ne!(reference, parse_integer_parameter("precision").unwrap());
+        }
+
+        let source = "min(integer_parameter(precision) + 1, 38)";
+        let expression = parse_integer_parameter(source).unwrap();
+        assert_eq!(
+            parse_integer_parameter(&expression.to_string()).unwrap(),
+            expression
+        );
+    }
+
+    #[test]
+    fn integer_parameter_rejects_arguments_that_are_not_bare_names() {
+        for source in [
+            "integer_parameter(3)",
+            "integer_parameter(P + 1)",
+            "integer_parameter(min(P, 38))",
+            "integer_parameter(precision?)",
+            "integer_parameter((precision))",
+            "integer_parameter(i32)",
+        ] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::ExpectedArgumentName(source.into())),
+                "{source}",
+            );
+        }
+    }
+
+    #[test]
+    fn calls_reject_incorrect_argument_counts() {
+        for (source, function, expected, actual) in [
+            ("min()", "min", 2, 0),
+            ("min(P)", "min", 2, 1),
+            ("min(P, S, 1)", "min", 2, 3),
+            ("max()", "max", 2, 0),
+            ("MAX(P)", "MAX", 2, 1),
+            ("max(P, S, 1)", "max", 2, 3),
+            ("integer_parameter()", "integer_parameter", 1, 0),
+            ("integer_parameter(P, S)", "integer_parameter", 1, 2),
+            ("min(max(P), 38)", "max", 2, 1),
+        ] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::InvalidArgumentCount {
+                    function: function.into(),
+                    expected,
+                    actual,
+                }),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_calls_remain_unsupported_regardless_of_argument_count() {
+        for source in ["unknown()", "unknown(P)", "unknown(P, S, 1)"] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::UnsupportedNumericExpression(source.into())),
+            );
+        }
+    }
+
+    #[test]
     fn multiplication_and_division_preserve_precedence_and_operand_order() {
         assert_eq!(
             parse_integer_parameter("P + S * 2").unwrap(),
@@ -611,7 +777,7 @@ mod tests {
     fn derivation_expressions_are_not_supported() {
         for source in [
             "decimal<P1 = 2, S>",
-            "u!box<max(P, 2)>",
+            "u!box<unsupported(P, 2)>",
             "decimal<P > 1 ? P : 1, 0>",
         ] {
             assert_eq!(

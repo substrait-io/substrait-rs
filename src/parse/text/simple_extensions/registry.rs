@@ -597,11 +597,11 @@ scalar_functions:
     }
 
     #[test]
-    fn test_numeric_call_returns_are_still_skipped() {
+    fn test_unsupported_numeric_returns_are_still_skipped() {
         for return_type in [
-            "varchar<max(L, 1)>",
-            "decimal<min(P, 38), S>",
-            "varchar<L + min(S, 6)>",
+            "varchar<unknown(L, 1)>",
+            "decimal<P = 2, S>",
+            "varchar<L + unknown(S, 6)>",
         ] {
             let raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",
@@ -616,6 +616,20 @@ scalar_functions:
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn functions_with_calls_after_addition_are_retained() {
+        let source = "varchar<L + min(S, 6)>";
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:numeric_calls",
+            "append",
+            source,
+            vec![],
+        );
+        let file = ExtensionFile::create(raw).unwrap();
+        let function = file.extension().get_scalar_function("append").unwrap();
+        assert_eq!(function.impls[0].return_type.to_string(), source);
     }
 
     #[test]
@@ -636,6 +650,67 @@ scalar_functions:
             assert_eq!(function.impls.len(), 1);
             assert_eq!(function.impls[0].return_type.to_string(), return_type);
         }
+    }
+
+    #[test]
+    fn integer_parameter_requires_an_argument_name() {
+        use super::super::type_ast::TypeParseError;
+        use super::super::{IntegerParameter, TypeKind};
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:argument_reference",
+            "argument_reference",
+            "varchar<integer_parameter(length)>",
+            vec![],
+        );
+        let file = ExtensionFile::create(raw).unwrap();
+        let function = file
+            .extension()
+            .get_scalar_function("argument_reference")
+            .unwrap();
+        assert_eq!(
+            function.impls[0].return_type.kind,
+            TypeKind::VarChar {
+                length: IntegerParameter::ValueArgumentReference {
+                    name: "length".into()
+                },
+            },
+        );
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:invalid_argument_reference",
+            "invalid_argument_reference",
+            "varchar<integer_parameter(3)>",
+            vec![],
+        );
+        assert!(matches!(
+            ExtensionFile::create(raw),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::TypeParseError(TypeParseError::ExpectedArgumentName(_))
+            ))
+        ));
+    }
+
+    #[test]
+    fn incorrect_numeric_call_argument_counts_are_reported() {
+        use super::super::type_ast::TypeParseError;
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:invalid_call",
+            "invalid_call",
+            "varchar<min(L)>",
+            vec![],
+        );
+        assert!(matches!(
+            ExtensionFile::create(raw),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::TypeParseError(TypeParseError::InvalidArgumentCount {
+                    function,
+                    expected: 2,
+                    actual: 1,
+                })
+            )) if function == "min"
+        ));
     }
 
     #[test]
