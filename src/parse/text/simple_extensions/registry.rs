@@ -727,6 +727,8 @@ scalar_functions:
             "1 > 0 ? i32 : i64",
             "(1 > 0 ? i32 : i64)",
             "T = i32\nlist<T>",
+            "T = point?\nlist<T>",
+            "T = (point?)\nlist<T>",
             "is_wide = P > 18\ndecimal<18, 0>",
         ] {
             let mut raw = extension_with_custom_type_reference(
