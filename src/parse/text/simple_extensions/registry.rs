@@ -675,14 +675,17 @@ scalar_functions:
             .unwrap();
         assert_eq!(
             function.impls[0].return_type,
-            ReturnType::Type(Type::new(
-                TypeKind::VarChar {
-                    length: IntegerParameter::ValueArgumentReference {
-                        name: "length".into()
+            ReturnType {
+                assignments: vec![],
+                return_type: Type::new(
+                    TypeKind::VarChar {
+                        length: IntegerParameter::ValueArgumentReference {
+                            name: "length".into()
+                        },
                     },
-                },
-                false,
-            )),
+                    false,
+                ),
+            },
         );
 
         let raw = extension_with_custom_type_reference(
@@ -831,13 +834,10 @@ scalar_functions:
         let file = ExtensionFile::create(raw).unwrap();
         let function = file.extension().get_scalar_function("derive").unwrap();
         assert_eq!(function.impls.len(), 1);
-        let ReturnType::Derivation {
+        let ReturnType {
             assignments,
             return_type,
-        } = &function.impls[0].return_type
-        else {
-            panic!("expected a return derivation");
-        };
+        } = &function.impls[0].return_type;
         let precision = IntegerParameter::Call {
             function: NumericFunction::Min,
             arguments: vec![
