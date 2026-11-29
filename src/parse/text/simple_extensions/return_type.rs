@@ -7,18 +7,13 @@ use std::fmt;
 use super::type_ast::TypeExpr;
 use super::types::{ExtensionTypeError, IntegerParameter, Type};
 
-/// A return type or a program deriving its numeric parameters.
+/// A return declaration, with any ordered assignments and its final type.
 #[derive(Clone, Debug, PartialEq)]
-pub enum ReturnType {
-    /// A type without preceding assignments.
-    Type(Type),
-    /// Ordered assignments followed by the final return type.
-    Derivation {
-        /// Assignments in source order, retained without evaluation.
-        assignments: Vec<Assignment>,
-        /// The final type, which may refer to assigned names.
-        return_type: Type,
-    },
+pub struct ReturnType {
+    /// Assignments in source order, retained without evaluation.
+    pub assignments: Vec<Assignment>,
+    /// The final type, which may refer to assigned names.
+    pub return_type: Type,
 }
 
 /// An assignment to a named parameter in a return derivation.
@@ -64,8 +59,11 @@ impl ReturnType {
 }
 
 impl From<Type> for ReturnType {
-    fn from(value: Type) -> Self {
-        Self::Type(value)
+    fn from(return_type: Type) -> Self {
+        Self {
+            assignments: Vec::new(),
+            return_type,
+        }
     }
 }
 
@@ -73,32 +71,19 @@ impl TryFrom<ReturnTypeExpr<'_>> for ReturnType {
     type Error = ExtensionTypeError;
 
     fn try_from(value: ReturnTypeExpr<'_>) -> Result<Self, Self::Error> {
-        let return_type = Type::try_from(value.return_type)?;
-        Ok(if value.assignments.is_empty() {
-            Self::Type(return_type)
-        } else {
-            Self::Derivation {
-                assignments: value.assignments,
-                return_type,
-            }
+        Ok(Self {
+            assignments: value.assignments,
+            return_type: Type::try_from(value.return_type)?,
         })
     }
 }
 
 impl fmt::Display for ReturnType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Type(return_type) => write!(f, "{return_type}"),
-            Self::Derivation {
-                assignments,
-                return_type,
-            } => {
-                for assignment in assignments {
-                    writeln!(f, "{} = {}", assignment.name, assignment.value)?;
-                }
-                write!(f, "{return_type}")
-            }
+        for assignment in &self.assignments {
+            writeln!(f, "{} = {}", assignment.name, assignment.value)?;
         }
+        write!(f, "{}", self.return_type)
     }
 }
 
@@ -111,8 +96,28 @@ mod tests {
     fn parse_plain_return_types() {
         assert_eq!(
             ReturnType::parse("i32\n").unwrap(),
-            ReturnType::Type(Type::new(TypeKind::I32, false))
+            ReturnType {
+                assignments: vec![],
+                return_type: Type::new(TypeKind::I32, false),
+            }
         );
+    }
+
+    #[test]
+    fn plain_symbolic_types_have_no_assignments_but_remain_symbolic() {
+        let return_type = ReturnType::parse("varchar<L>").unwrap();
+
+        assert!(return_type.assignments.is_empty());
+        assert_eq!(
+            return_type.return_type,
+            Type::new(
+                TypeKind::VarChar {
+                    length: IntegerParameter::Variable("L".into()),
+                },
+                false,
+            ),
+        );
+        assert!(!return_type.return_type.is_concrete());
     }
 
     #[test]
