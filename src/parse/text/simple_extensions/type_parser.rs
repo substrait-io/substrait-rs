@@ -219,25 +219,44 @@ impl<'a> TreeConverter<'a> {
             ),
             ExprContextAll::FunctionCallContext(call) => {
                 let name = self.terminal_text(&call.Identifier().expect("call has a name"));
+                let arguments = call.expr_all();
+                if name.eq_ignore_ascii_case("integer_parameter") {
+                    if arguments.len() != 1 {
+                        return Err(TypeParseError::InvalidArgumentCount {
+                            function: name.to_string(),
+                            expected: 1,
+                            actual: arguments.len(),
+                        });
+                    }
+                    return match arguments[0].as_ref() {
+                        ExprContextAll::ParameterNameContext(argument)
+                            if argument.QMark().is_none() =>
+                        {
+                            let name = self.terminal_text(
+                                &argument.Identifier().expect("parameter has a name"),
+                            );
+                            Ok(IntegerParameter::ValueArgumentReference {
+                                name: name.to_string(),
+                            })
+                        }
+                        _ => Err(TypeParseError::ExpectedArgumentName(
+                            self.source.to_string(),
+                        )),
+                    };
+                }
                 let function = match name.to_ascii_lowercase().as_str() {
                     "min" => NumericFunction::Min,
                     "max" => NumericFunction::Max,
-                    "integer_parameter" => NumericFunction::IntegerParameter,
                     _ => {
                         return Err(TypeParseError::UnsupportedNumericExpression(
                             self.source.to_string(),
                         ));
                     }
                 };
-                let arguments = call.expr_all();
-                let expected = match function {
-                    NumericFunction::Min | NumericFunction::Max => 2,
-                    NumericFunction::IntegerParameter => 1,
-                };
-                if arguments.len() != expected {
+                if arguments.len() != 2 {
                     return Err(TypeParseError::InvalidArgumentCount {
                         function: name.to_string(),
-                        expected,
+                        expected: 2,
                         actual: arguments.len(),
                     });
                 }
@@ -502,6 +521,54 @@ mod tests {
         }
         for source in ["max(i32, 2)", "max(any1, 2)", "unknown(P)"] {
             assert!(parse_integer_parameter(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn integer_parameter_retains_an_argument_name_instead_of_an_integer_expression() {
+        for source in [
+            "integer_parameter(precision)",
+            "INTEGER_PARAMETER(precision)",
+        ] {
+            let reference = parse_integer_parameter(source).unwrap();
+            assert_eq!(
+                reference,
+                IntegerParameter::ValueArgumentReference {
+                    name: "precision".into(),
+                },
+            );
+            assert!(!reference.is_concrete());
+            assert_eq!(reference.to_string(), "integer_parameter(precision)");
+            assert_eq!(
+                parse_integer_parameter(&reference.to_string()).unwrap(),
+                reference
+            );
+            assert_ne!(reference, parse_integer_parameter("precision").unwrap());
+        }
+
+        let source = "min(integer_parameter(precision) + 1, 38)";
+        let expression = parse_integer_parameter(source).unwrap();
+        assert_eq!(
+            parse_integer_parameter(&expression.to_string()).unwrap(),
+            expression
+        );
+    }
+
+    #[test]
+    fn integer_parameter_rejects_arguments_that_are_not_bare_names() {
+        for source in [
+            "integer_parameter(3)",
+            "integer_parameter(P + 1)",
+            "integer_parameter(min(P, 38))",
+            "integer_parameter(precision?)",
+            "integer_parameter((precision))",
+            "integer_parameter(i32)",
+        ] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::ExpectedArgumentName(source.into())),
+                "{source}",
+            );
         }
     }
 

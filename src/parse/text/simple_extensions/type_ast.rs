@@ -59,6 +59,8 @@ pub enum TypeParseError {
     ExpectedType(String),
     #[error("expected an integer expression: {0}")]
     ExpectedInteger(String),
+    #[error("expected a function argument name: {0}")]
+    ExpectedArgumentName(String),
     #[error("{function} expects {expected} arguments, got {actual}")]
     InvalidArgumentCount {
         function: String,

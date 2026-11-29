@@ -323,8 +323,6 @@ pub enum NumericFunction {
     Min,
     /// The maximum of two integers.
     Max,
-    /// An integer parameter supplied to the function call.
-    IntegerParameter,
 }
 
 impl fmt::Display for NumericFunction {
@@ -332,7 +330,6 @@ impl fmt::Display for NumericFunction {
         match self {
             Self::Min => f.write_str("min"),
             Self::Max => f.write_str("max"),
-            Self::IntegerParameter => f.write_str("integer_parameter"),
         }
     }
 }
@@ -344,6 +341,11 @@ pub enum IntegerParameter {
     Literal(i64),
     /// A name whose value depends on a function call.
     Variable(String),
+    /// An integer supplied by the value of a named function argument.
+    ValueArgumentReference {
+        /// The argument name passed to `integer_parameter`.
+        name: String,
+    },
     /// A binary expression, retained without evaluation.
     BinaryExpression {
         /// The operator applied to the operands.
@@ -386,6 +388,7 @@ impl IntegerParameter {
         match self {
             Self::Literal(value) => write!(f, "{value}"),
             Self::Variable(name) => f.write_str(name),
+            Self::ValueArgumentReference { name } => write!(f, "integer_parameter({name})"),
             Self::Call {
                 function,
                 arguments,
@@ -1218,6 +1221,7 @@ fn max_literal_scale(precision: &IntegerParameter) -> i32 {
         IntegerParameter::Literal(precision) => *precision as i32,
         // A named precision is at most the maximum decimal precision.
         IntegerParameter::Variable(_)
+        | IntegerParameter::ValueArgumentReference { .. }
         | IntegerParameter::BinaryExpression { .. }
         | IntegerParameter::Call { .. } => 38,
     }
