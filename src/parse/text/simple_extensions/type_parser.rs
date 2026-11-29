@@ -28,7 +28,7 @@ use substrait_antlr::substrait_type::substraittypeparser::{self as tokens, *};
 use substrait_antlr::substrait_type::{SubstraitTypeLexer, SubstraitTypeParser};
 
 use super::boolean_expr::{BooleanExpr, ComparisonOp};
-use super::return_type::{IntegerAssignment, ReturnTypeExpr};
+use super::return_type::{Assignment, AssignmentValue, ReturnTypeExpr};
 use super::type_ast::{TypeExpr, TypeExprParam, TypeParseError};
 use super::types::{BinaryOp, CustomType, IntegerParameter, NumericFunction, TypeKind};
 
@@ -62,9 +62,9 @@ pub(super) fn parse_return_type(source: &str) -> Result<ReturnTypeExpr<'_>, Type
                     let name = converter
                         .terminal_text(&program.Identifier(index).expect("assignment has a name"));
                     converter.integer_name(name)?;
-                    Ok(IntegerAssignment {
+                    Ok(Assignment {
                         name: name.to_string(),
-                        value: converter.integer_expr(value)?,
+                        value: converter.assignment_value(value)?,
                     })
                 })
                 .collect::<Result<_, TypeParseError>>()?;
@@ -205,6 +205,26 @@ impl<'a> TreeConverter<'a> {
             _ => Err(TypeParseError::UnsupportedNumericExpression(
                 self.source.to_string(),
             )),
+        }
+    }
+
+    fn assignment_value(
+        &self,
+        expr: &ExprContextAll<'a>,
+    ) -> Result<AssignmentValue, TypeParseError> {
+        match expr {
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                self.assignment_value(&grouped.expr().expect("parentheses contain an expression"))
+            }
+            ExprContextAll::TypeLiteralContext(_)
+            | ExprContextAll::ComparisonContext(_)
+            | ExprContextAll::EqualityContext(_)
+            | ExprContextAll::AndContext(_)
+            | ExprContextAll::OrContext(_)
+            | ExprContextAll::NotExprContext(_) => Err(
+                TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
+            ),
+            _ => self.integer_expr(expr).map(AssignmentValue::Integer),
         }
     }
 
@@ -579,18 +599,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn non_integer_assignments_are_unsupported() {
+        for source in ["T = i32\nlist<T>", "is_wide = P > 18\ndecimal<18, 0>"] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(TypeParseError::UnsupportedNumericExpression(_))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn parse_multiline_returns_preserve_assignment_order() {
         let parsed = parse_return_type("P = 10\nS = 2\ndecimal<P, S>").unwrap();
         assert_eq!(
             parsed.assignments,
             vec![
-                IntegerAssignment {
+                Assignment {
                     name: "P".into(),
-                    value: IntegerParameter::Literal(10)
+                    value: AssignmentValue::Integer(IntegerParameter::Literal(10))
                 },
-                IntegerAssignment {
+                Assignment {
                     name: "S".into(),
-                    value: IntegerParameter::Literal(2)
+                    value: AssignmentValue::Integer(IntegerParameter::Literal(2))
                 },
             ]
         );

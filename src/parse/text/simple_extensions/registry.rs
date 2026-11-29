@@ -724,7 +724,8 @@ scalar_functions:
     #[test]
     fn test_multiline_return_is_retained() {
         use super::super::{
-            IntegerAssignment, IntegerParameter, NumericFunction, ReturnType, Type, TypeKind,
+            Assignment, AssignmentValue, IntegerParameter, NumericFunction, ReturnType, Type,
+            TypeKind,
         };
 
         let raw = extension_with_custom_type_reference(
@@ -752,9 +753,9 @@ scalar_functions:
         };
         assert_eq!(
             assignments,
-            &vec![IntegerAssignment {
+            &vec![Assignment {
                 name: "precision".into(),
-                value: precision
+                value: AssignmentValue::Integer(precision)
             }]
         );
         assert_eq!(
