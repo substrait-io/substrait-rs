@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Parse type strings with the ANTLR parser generated from the Substrait type
-//! grammar ([`substrait_antlr::substrait_type`]), then convert the parse tree
-//! into a [`TypeExpr`]. [`TreeConverter`] has one method per grammar rule,
-//! each documented with the rule it converts.
-//!
-//! Integer arithmetic and integer-valued ternaries with greater-than conditions
-//! are retained without evaluation. Other derivations return
-//! [`TypeParseError::UnsupportedNumericExpression`]. Built-in names, parameter
-//! counts and literal ranges are validated later, when converting to
-//! [`Type`](super::types::Type).
+//! Parse type strings with the generated Substrait ANTLR parser and convert
+//! its parse tree directly into [`Type`], validating built-in parameters while
+//! retaining variables and derivations without evaluation.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -28,13 +21,54 @@ use substrait_antlr::substrait_type::substraittypeparser::{self as tokens, *};
 use substrait_antlr::substrait_type::{SubstraitTypeLexer, SubstraitTypeParser};
 
 use super::boolean_expr::{BooleanExpr, ComparisonOp};
-use super::return_type::{IntegerAssignment, ReturnTypeExpr};
-use super::type_ast::{TypeExpr, TypeExprParam, TypeParseError};
-use super::types::{BinaryOp, CustomType, IntegerParameter, NumericFunction, TypeKind};
+use super::return_type::{IntegerAssignment, ReturnType};
+use super::types::{
+    BinaryOp, CustomType, ExtensionTypeError, IntegerParameter, NumericFunction, Type, TypeKind,
+    TypeParameter, primitive_builtin,
+};
+
+/// Syntax and expression-kind errors reported by the type parser.
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum TypeParseError {
+    /// Type variation syntax is not supported.
+    #[error("Type variation syntax is not supported: {0}")]
+    UnsupportedVariation(String),
+    /// The expression uses a derivation not yet supported.
+    #[error("numeric expressions are not supported yet: {0}")]
+    UnsupportedNumericExpression(String),
+    /// The grammar accepts this construct, but the type model does not support it.
+    #[error("{construct} types are not supported yet: {type_string}")]
+    UnsupportedSyntax {
+        /// The unsupported construct.
+        construct: &'static str,
+        /// The original type declaration.
+        type_string: String,
+    },
+    /// An integer expression appeared in a type position.
+    #[error("expected a type, found numeric expression {0}")]
+    ExpectedType(String),
+    /// A non-integer expression appeared in an integer position.
+    #[error("expected an integer expression: {0}")]
+    ExpectedInteger(String),
+    /// A non-boolean expression appeared in a condition.
+    #[error("expected a boolean expression: {0}")]
+    ExpectedBoolean(String),
+    /// An integer literal exceeds the supported range.
+    #[error("integer literal does not fit in an i64: {0}")]
+    InvalidInteger(String),
+    /// The input does not match the grammar.
+    #[error("syntax error at column {column}: {message}")]
+    Syntax {
+        /// The column reported by the lexer or parser.
+        column: usize,
+        /// The lexer or parser diagnostic.
+        message: String,
+    },
+}
 
 /// Parse one complete type, rejecting any tokens left after it.
 /// For example, `list<i32>` succeeds, but `list<i32> i64` does not.
-pub(super) fn parse(source: &str) -> Result<TypeExpr<'_>, TypeParseError> {
+pub(super) fn parse(source: &str) -> Result<Type, ExtensionTypeError> {
     let tree = parse_tree(source)?;
     let expr = tree.expr().expect("startRule is `expr EOF`");
     TreeConverter { source }.expr_as_type(&expr)
@@ -47,7 +81,7 @@ pub(super) fn parse_integer_parameter(source: &str) -> Result<IntegerParameter, 
 }
 
 /// Parse ordered assignments followed by a final type, or a plain type.
-pub(super) fn parse_return_type(source: &str) -> Result<ReturnTypeExpr<'_>, TypeParseError> {
+pub(super) fn parse_return_type(source: &str) -> Result<ReturnType, ExtensionTypeError> {
     let source = source.trim_end();
     let tree = parse_tree(source)?;
     let expr = tree.expr().expect("startRule has an expression");
@@ -74,15 +108,12 @@ pub(super) fn parse_return_type(source: &str) -> Result<ReturnTypeExpr<'_>, Type
                     .as_ref()
                     .expect("derivation has a final type"),
             )?;
-            Ok(ReturnTypeExpr {
+            Ok(ReturnType::Derivation {
                 assignments,
                 return_type,
             })
         }
-        _ => Ok(ReturnTypeExpr {
-            assignments: Vec::new(),
-            return_type: converter.expr_as_type(&expr)?,
-        }),
+        _ => converter.expr_as_type(&expr).map(ReturnType::Type),
     }
 }
 
@@ -149,8 +180,7 @@ impl<'input, T: Recognizer<'input>> ErrorListener<'input, T> for FirstSyntaxErro
     }
 }
 
-/// Converts the parse tree into a [`TypeExpr`], with one method per grammar
-/// rule. Names borrow from `source` using the byte offsets of their tokens.
+/// Converts the parse tree directly into owned declaration types.
 ///
 /// The `expect`s on child accessors rely on the tree matching the grammar,
 /// which [`parse_tree`] guarantees.
@@ -159,52 +189,70 @@ struct TreeConverter<'a> {
 }
 
 impl<'a> TreeConverter<'a> {
-    /// Convert an `expr` that must be a type, such as a top-level type or a
-    /// function's return type. `10` is rejected here.
-    fn expr_as_type(&self, expr: &ExprContextAll<'a>) -> Result<TypeExpr<'a>, TypeParseError> {
-        match self.expr(expr)? {
-            TypeExprParam::Type(type_expr) => Ok(type_expr),
-            TypeExprParam::Integer(value) => Err(TypeParseError::ExpectedType(value.to_string())),
+    /// Convert an expression in a type position, without evaluating derivations.
+    fn expr_as_type(&self, expr: &ExprContextAll<'a>) -> Result<Type, ExtensionTypeError> {
+        match expr {
+            ExprContextAll::TypeLiteralContext(literal) => {
+                self.type_def(&literal.typeDef().expect("#TypeLiteral is a typeDef"))
+            }
+            ExprContextAll::ParameterNameContext(name) => {
+                let nullable = name.QMark().is_some();
+                let name = self.terminal_text(&name.Identifier().expect("parameter has a name"));
+                let kind = primitive_builtin(&name.to_ascii_lowercase()).ok_or_else(|| {
+                    ExtensionTypeError::UnknownTypeName {
+                        name: name.to_string(),
+                    }
+                })?;
+                Ok(Type::new(kind, nullable))
+            }
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                self.expr_as_type(&grouped.expr().expect("parentheses contain an expression"))
+            }
+            _ => {
+                let value = self.integer_expr(expr)?;
+                Err(TypeParseError::ExpectedType(value.to_string()).into())
+            }
         }
     }
 
-    /// Convert an `expr`, which in parameter position is a type or an integer.
-    ///
-    /// ```text
-    /// expr: typeDef | Identifier '?'? | Number | '(' expr ')' | <derivations>
-    /// ```
-    fn expr(&self, expr: &ExprContextAll<'a>) -> Result<TypeExprParam<'a>, TypeParseError> {
+    fn type_argument(
+        &self,
+        type_name: &str,
+        index: usize,
+        expr: &ExprContextAll<'a>,
+    ) -> Result<Type, ExtensionTypeError> {
+        self.expr_as_type(expr).map_err(|error| match error {
+            ExtensionTypeError::ParseType(TypeParseError::ExpectedType(_)) => {
+                ExtensionTypeError::InvalidParameterKind {
+                    type_name: type_name.to_string(),
+                    index,
+                    expected: "a type",
+                }
+            }
+            error => error,
+        })
+    }
+
+    fn extension_parameter(
+        &self,
+        expr: &ExprContextAll<'a>,
+    ) -> Result<TypeParameter, ExtensionTypeError> {
         match expr {
-            ExprContextAll::TypeLiteralContext(literal) => Ok(TypeExprParam::Type(
-                self.type_def(&literal.typeDef().expect("#TypeLiteral is a typeDef"))?,
-            )),
-            ExprContextAll::ParameterNameContext(name) => {
-                Ok(TypeExprParam::Type(TypeExpr::Simple(
-                    self.terminal_text(
-                        &name.Identifier().expect("#ParameterName is an Identifier"),
-                    ),
-                    Vec::new(),
-                    name.QMark().is_some(),
-                )))
+            ExprContextAll::ParameterNameContext(name) if name.QMark().is_none() => {
+                let name = self.terminal_text(&name.Identifier().expect("parameter has a name"));
+                if let Some(kind) = primitive_builtin(&name.to_ascii_lowercase()) {
+                    Ok(TypeParameter::Type(Type::new(kind, false)))
+                } else {
+                    CustomType::validate_name(name)?;
+                    Ok(TypeParameter::Name(name.to_string()))
+                }
             }
-            ExprContextAll::LiteralNumberContext(number) => {
-                self.integer(&number.Number().expect("#LiteralNumber is a Number"))
+            ExprContextAll::TypeLiteralContext(_) | ExprContextAll::ParameterNameContext(_) => {
+                self.expr_as_type(expr).map(TypeParameter::Type)
             }
-            ExprContextAll::ParenExpressionContext(parenthesized) => self.expr(
-                &parenthesized
-                    .expr()
-                    .expect("#ParenExpression wraps an expr"),
-            ),
-            ExprContextAll::AddSubContext(_)
-            | ExprContextAll::MulDivContext(_)
-            | ExprContextAll::FunctionCallContext(_)
-            | ExprContextAll::ComparisonContext(_)
-            | ExprContextAll::TernaryContext(_) => {
-                self.integer_expr(expr).map(TypeExprParam::Integer)
-            }
-            _ => Err(TypeParseError::UnsupportedNumericExpression(
-                self.source.to_string(),
-            )),
+            ExprContextAll::ParenExpressionContext(grouped) => self
+                .extension_parameter(&grouped.expr().expect("parentheses contain an expression")),
+            _ => Ok(TypeParameter::Integer(self.integer_expr(expr)?)),
         }
     }
 
@@ -383,165 +431,199 @@ impl<'a> TreeConverter<'a> {
         Ok(IntegerParameter::Variable(name.to_string()))
     }
 
-    /// Convert a `typeDef`, such as `i32?`, `list<i32>` or `any1`.
-    ///
-    /// ```text
-    /// typeDef: scalarType '?'? | parameterizedType | anyType
-    /// ```
-    fn type_def(&self, type_def: &TypeDefContextAll<'a>) -> Result<TypeExpr<'a>, TypeParseError> {
-        if let Some(scalar) = type_def.scalarType() {
+    /// Convert a type definition directly into the corresponding type kind.
+    fn type_def(&self, definition: &TypeDefContextAll<'a>) -> Result<Type, ExtensionTypeError> {
+        if let Some(scalar) = definition.scalarType() {
             let name = self.token_text(&*scalar.start());
-            return Ok(TypeExpr::Simple(
-                name,
-                Vec::new(),
-                type_def.QMark().is_some(),
-            ));
+            let kind = primitive_builtin(&name.to_ascii_lowercase())
+                .expect("scalarType is a built-in type");
+            return Ok(Type::new(kind, definition.QMark().is_some()));
         }
-        if let Some(any) = type_def.anyType() {
-            return Ok(self.any_type(&any));
+        if let Some(any) = definition.anyType() {
+            let kind = match any.AnyVar() {
+                Some(variable) => TypeKind::Variable {
+                    id: self.terminal_text(&variable)[3..]
+                        .parse()
+                        .expect("AnyVar ends in a digit"),
+                },
+                None => TypeKind::Any,
+            };
+            return Ok(Type::new(kind, any.QMark().is_some()));
         }
-        let parameterized = type_def
-            .parameterizedType()
-            .expect("typeDef is a scalarType, parameterizedType or anyType");
-        self.parameterized_type(&parameterized)
+        self.parameterized_type(
+            &definition
+                .parameterizedType()
+                .expect("typeDef is a scalarType, parameterizedType or anyType"),
+        )
     }
 
-    /// Convert an `anyType`, such as `any` or `any1?`. `AnyVar` is always `any`
-    /// followed by one digit.
-    ///
-    /// ```text
-    /// anyType: Any '?'? | AnyVar '?'?
-    /// ```
-    fn any_type(&self, any: &AnyTypeContextAll<'a>) -> TypeExpr<'a> {
-        let nullable = any.QMark().is_some();
-        if let Some(variable) = any.AnyVar() {
-            let digit = &self.terminal_text(&variable)[3..];
-            return TypeExpr::TypeVariable(
-                digit.parse().expect("AnyVar ends in a digit"),
-                nullable,
-            );
-        }
-        let name = self.terminal_text(&any.Any().expect("anyType is Any or AnyVar"));
-        TypeExpr::Simple(name, Vec::new(), nullable)
-    }
-
-    /// Convert a `parameterizedType`, which is a keyword builtin such as
-    /// `decimal<P, 2>` or `list?<i32>`, a `func<...>`, a `u!name<...>` or an
-    /// `nstruct<...>`.
-    ///
-    /// The keyword builtins only differ in which parameters they take, so they
-    /// share one arm that reads the parameters from the node's children.
     fn parameterized_type(
         &self,
         parameterized: &ParameterizedTypeContextAll<'a>,
-    ) -> Result<TypeExpr<'a>, TypeParseError> {
+    ) -> Result<Type, ExtensionTypeError> {
         use ParameterizedTypeContextAll as P;
 
         let nullable = has_question_mark(parameterized);
-        match parameterized {
-            P::FixedCharContext(_)
-            | P::VarCharContext(_)
-            | P::FixedBinaryContext(_)
-            | P::DecimalContext(_)
-            | P::PrecisionIntervalDayContext(_)
-            | P::PrecisionIntervalCompoundContext(_)
-            | P::PrecisionTimeContext(_)
-            | P::PrecisionTimestampContext(_)
-            | P::PrecisionTimestampTZContext(_)
-            | P::StructContext(_)
-            | P::ListContext(_)
-            | P::MapContext(_) => Ok(TypeExpr::Simple(
-                self.token_text(&*parameterized.start()),
-                self.child_parameters(parameterized)?,
-                nullable,
-            )),
-            P::FuncContext(ctx) => {
-                let parameters =
-                    self.child_parameters(&**ctx.params.as_ref().expect("#func has funcParams"))?;
-                let return_type =
-                    self.expr_as_type(ctx.returnType.as_ref().expect("#func has a return type"))?;
-                Ok(TypeExpr::Func(parameters, Box::new(return_type), nullable))
+        let name = self.token_text(&*parameterized.start());
+        let kind = match parameterized {
+            P::FixedCharContext(_) => TypeKind::FixedChar {
+                length: self.numeric_argument(parameterized, 0, None)?,
+            },
+            P::VarCharContext(_) => TypeKind::VarChar {
+                length: self.numeric_argument(parameterized, 0, None)?,
+            },
+            P::FixedBinaryContext(_) => TypeKind::FixedBinary {
+                length: self.numeric_argument(parameterized, 0, None)?,
+            },
+            P::DecimalContext(_) => {
+                let precision = self.numeric_argument(parameterized, 0, Some(1..=38))?;
+                let max_scale = match precision {
+                    IntegerParameter::Literal(value) => value as i32,
+                    _ => 38,
+                };
+                let scale = self.numeric_argument(parameterized, 1, Some(0..=max_scale))?;
+                TypeKind::Decimal { precision, scale }
             }
+            P::PrecisionTimeContext(_) => TypeKind::PrecisionTime {
+                precision: self.numeric_argument(parameterized, 0, Some(0..=12))?,
+            },
+            P::PrecisionTimestampContext(_) => TypeKind::PrecisionTimestamp {
+                precision: self.numeric_argument(parameterized, 0, Some(0..=12))?,
+            },
+            P::PrecisionTimestampTZContext(_) => TypeKind::PrecisionTimestampTz {
+                precision: self.numeric_argument(parameterized, 0, Some(0..=12))?,
+            },
+            P::PrecisionIntervalDayContext(_) => TypeKind::IntervalDay {
+                precision: self.numeric_argument(parameterized, 0, Some(0..=9))?,
+            },
+            P::PrecisionIntervalCompoundContext(_) => TypeKind::IntervalCompound {
+                precision: self.numeric_argument(parameterized, 0, None)?,
+            },
+            P::ListContext(ctx) => TypeKind::List(Box::new(self.type_argument(
+                name,
+                0,
+                &ctx.expr().expect("list has an element type"),
+            )?)),
+            P::MapContext(ctx) => TypeKind::Map {
+                key: Box::new(self.type_argument(name, 0, &ctx.expr(0).expect("map has a key"))?),
+                value: Box::new(self.type_argument(
+                    name,
+                    1,
+                    &ctx.expr(1).expect("map has a value"),
+                )?),
+            },
+            P::StructContext(_) => TypeKind::Struct(self.child_types(parameterized, name)?),
+            P::FuncContext(ctx) => TypeKind::Func {
+                parameters: self
+                    .child_types(&**ctx.params.as_ref().expect("func has parameters"), "func")?,
+                return_type: Box::new(
+                    self.expr_as_type(ctx.returnType.as_ref().expect("func has a return type"))?,
+                ),
+            },
             P::UserDefinedContext(ctx) => {
                 if ctx.dependencyAlias.is_some() {
                     return Err(TypeParseError::UnsupportedSyntax {
                         construct: "dependency-qualified user-defined",
                         type_string: self.source.to_string(),
-                    });
+                    }
+                    .into());
                 }
-                let name = self.terminal_text(&ctx.Identifier(0).expect("#userDefined has a name"));
-                Ok(TypeExpr::UserDefined(
-                    name,
-                    self.child_parameters(parameterized)?,
-                    nullable,
-                ))
+                let name =
+                    self.terminal_text(&ctx.Identifier(0).expect("user-defined type has a name"));
+                let parameters = parameterized
+                    .get_children()
+                    .filter_map(|child| {
+                        child
+                            .downcast_ref::<ExprContextAll<'a>>()
+                            .map(|expr| self.extension_parameter(expr))
+                    })
+                    .collect::<Result<_, _>>()?;
+                TypeKind::Extension {
+                    name: name.to_string(),
+                    parameters,
+                }
             }
-            P::NStructContext(_) => Err(TypeParseError::UnsupportedSyntax {
-                construct: "named struct",
-                type_string: self.source.to_string(),
-            }),
+            P::NStructContext(_) => {
+                return Err(TypeParseError::UnsupportedSyntax {
+                    construct: "named struct",
+                    type_string: self.source.to_string(),
+                }
+                .into());
+            }
             P::Error(_) => unreachable!("parse_tree rejects trees with errors"),
-        }
+        };
+        Ok(Type::new(kind, nullable))
     }
 
-    /// Convert a `numericParameter`, such as decimal's precision and scale.
-    ///
-    /// ```text
-    /// numericParameter: Number | Identifier | expr
-    /// ```
-    fn numeric_parameter(
+    fn child_types(
         &self,
-        parameter: &NumericParameterContextAll<'a>,
-    ) -> Result<TypeExprParam<'a>, TypeParseError> {
-        match parameter {
-            NumericParameterContextAll::NumericLiteralContext(literal) => {
-                self.integer(&literal.Number().expect("#numericLiteral is a Number"))
+        node: &(dyn SubstraitTypeParserContext<'a> + 'a),
+        type_name: &str,
+    ) -> Result<Vec<Type>, ExtensionTypeError> {
+        let mut parameters = Vec::new();
+        for child in node.get_children() {
+            if let Some(expr) = child.downcast_ref::<ExprContextAll<'a>>() {
+                parameters.push(self.type_argument(type_name, parameters.len(), expr)?);
             }
-            NumericParameterContextAll::NumericParameterNameContext(name) => self
-                .integer_name(
-                    self.terminal_text(
-                        &name
-                            .Identifier()
-                            .expect("#numericParameterName is an Identifier"),
-                    ),
-                )
-                .map(TypeExprParam::Integer),
-            NumericParameterContextAll::NumericExpressionContext(expression) => self
-                .integer_expr(&expression.expr().expect("#numericExpression is an expr"))
-                .map(TypeExprParam::Integer),
+        }
+        Ok(parameters)
+    }
+
+    /// Convert and validate a numeric argument. Symbolic expressions remain unevaluated.
+    fn numeric_argument(
+        &self,
+        node: &(dyn SubstraitTypeParserContext<'a> + 'a),
+        index: usize,
+        range: Option<std::ops::RangeInclusive<i32>>,
+    ) -> Result<IntegerParameter, ExtensionTypeError> {
+        let child = node
+            .get_children()
+            .filter(|child| {
+                child
+                    .as_ref()
+                    .downcast_ref::<NumericParameterContextAll<'a>>()
+                    .is_some()
+            })
+            .nth(index)
+            .expect("grammar fixes numeric parameter counts");
+        let value = match child
+            .downcast_ref::<NumericParameterContextAll<'a>>()
+            .unwrap()
+        {
+            NumericParameterContextAll::NumericLiteralContext(literal) => {
+                self.integer_value(&literal.Number().expect("numeric literal has a number"))?
+            }
+            NumericParameterContextAll::NumericParameterNameContext(name) => self.integer_name(
+                self.terminal_text(&name.Identifier().expect("numeric parameter has a name")),
+            )?,
+            NumericParameterContextAll::NumericExpressionContext(expression) => {
+                self.integer_expr(&expression.expr().expect("numeric expression has an expr"))?
+            }
             NumericParameterContextAll::Error(_) => {
                 unreachable!("parse_tree rejects trees with errors")
             }
+        };
+        if let IntegerParameter::Literal(literal) = value {
+            let type_name = self.token_text(&*node.start()).to_string();
+            let integer =
+                i32::try_from(literal).map_err(|_| ExtensionTypeError::InvalidParameterValue {
+                    type_name: type_name.clone(),
+                    index,
+                    value: literal,
+                    expected: "an i32",
+                })?;
+            if let Some(range) = range
+                && !range.contains(&integer)
+            {
+                return Err(ExtensionTypeError::InvalidParameterRange {
+                    type_name,
+                    index,
+                    value: literal,
+                    expected: range,
+                });
+            }
         }
-    }
-
-    /// Convert the parameters among `node`'s direct children, in order.
-    ///
-    /// For `decimal<P, 2>` these are the two `numericParameter`s. For
-    /// `map<string, i64>` or the `funcParams` `(i32, i64)` they are `expr`s.
-    /// Tokens such as `<`, `,` and `?` are skipped.
-    fn child_parameters(
-        &self,
-        node: &(dyn SubstraitTypeParserContext<'a> + 'a),
-    ) -> Result<Vec<TypeExprParam<'a>>, TypeParseError> {
-        node.get_children()
-            .filter_map(|child| {
-                if let Some(expr) = child.downcast_ref::<ExprContextAll<'a>>() {
-                    Some(self.expr(expr))
-                } else {
-                    child
-                        .downcast_ref::<NumericParameterContextAll<'a>>()
-                        .map(|parameter| self.numeric_parameter(parameter))
-                }
-            })
-            .collect()
-    }
-
-    fn integer(
-        &self,
-        number: &TerminalNode<'a, SubstraitTypeParserContextType>,
-    ) -> Result<TypeExprParam<'a>, TypeParseError> {
-        self.integer_value(number).map(TypeExprParam::Integer)
+        Ok(value)
     }
 
     fn integer_value(
@@ -579,34 +661,261 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_multiline_returns_preserve_assignment_order() {
-        let parsed = parse_return_type("P = 10\nS = 2\ndecimal<P, S>").unwrap();
+    fn simple_types_and_nullability() {
+        for (source, kind, nullable) in [
+            ("i32", TypeKind::I32, false),
+            ("i32?", TypeKind::I32, true),
+            ("date", TypeKind::Date, false),
+            ("interval_year?", TypeKind::IntervalYear, true),
+            ("uuid", TypeKind::Uuid, false),
+            ("any", TypeKind::Any, false),
+        ] {
+            assert_eq!(
+                parse(source).unwrap(),
+                Type::new(kind, nullable),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_extension_parameters_preserve_nullability() {
         assert_eq!(
-            parsed.assignments,
-            vec![
-                IntegerAssignment {
-                    name: "P".into(),
-                    value: IntegerParameter::Literal(10)
-                },
-                IntegerAssignment {
-                    name: "S".into(),
-                    value: IntegerParameter::Literal(2)
-                },
-            ]
+            parse("u!geo?<i32?, u!point<i32, i32>>").unwrap(),
+            Type::extension_with_params(
+                "geo".into(),
+                vec![
+                    TypeParameter::Type(Type::new(TypeKind::I32, true)),
+                    TypeParameter::Type(Type::extension_with_params(
+                        "point".into(),
+                        vec![
+                            TypeParameter::Type(Type::new(TypeKind::I32, false)),
+                            TypeParameter::Type(Type::new(TypeKind::I32, false)),
+                        ],
+                        false,
+                    )),
+                ],
+                true,
+            ),
         );
         assert_eq!(
-            parsed.return_type,
-            TypeExpr::Simple(
-                "decimal",
-                vec![
-                    TypeExprParam::Integer(IntegerParameter::Variable("P".into())),
-                    TypeExprParam::Integer(IntegerParameter::Variable("S".into())),
-                ],
-                false,
-            )
+            parse("Map?<i32, string>").unwrap(),
+            Type::map(
+                Type::new(TypeKind::I32, false),
+                Type::new(TypeKind::String, false),
+                true
+            ),
         );
     }
 
+    #[test]
+    fn extension_reference_visitation_preserves_names_and_order() {
+        for (source, expected) in [
+            ("DECIMAL<10,2>", vec![]),
+            ("List<string>", vec![]),
+            ("u!custom<i32>", vec!["custom"]),
+            ("u!Geo<string>", vec!["Geo"]),
+            ("func<(u!point, any1) -> u!edge?>", vec!["point", "edge"]),
+            (
+                "map<u!key, list<u!box<u!value>>>",
+                vec!["key", "box", "value"],
+            ),
+        ] {
+            let mut references = Vec::new();
+            parse(source)
+                .unwrap()
+                .visit_references(&mut |name| references.push(name.to_string()));
+            assert_eq!(references, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn function_types_preserve_parameters_return_type_and_nullability() {
+        for (source, parameters, return_type, nullable) in [
+            (
+                "func<i32 -> i64>",
+                vec![Type::new(TypeKind::I32, false)],
+                Type::new(TypeKind::I64, false),
+                false,
+            ),
+            (
+                "FUNC?<any1 -> any2>",
+                vec![Type::new(TypeKind::Variable { id: 1 }, false)],
+                Type::new(TypeKind::Variable { id: 2 }, false),
+                true,
+            ),
+            (
+                "func<(i32, list<any1>) -> i64?>",
+                vec![
+                    Type::new(TypeKind::I32, false),
+                    Type::list(Type::new(TypeKind::Variable { id: 1 }, false), false),
+                ],
+                Type::new(TypeKind::I64, true),
+                false,
+            ),
+            (
+                "func<i32 -> func<i64 -> i64>>",
+                vec![Type::new(TypeKind::I32, false)],
+                Type::new(
+                    TypeKind::Func {
+                        parameters: vec![Type::new(TypeKind::I64, false)],
+                        return_type: Box::new(Type::new(TypeKind::I64, false)),
+                    },
+                    false,
+                ),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                parse(source).unwrap(),
+                Type::new(
+                    TypeKind::Func {
+                        parameters,
+                        return_type: Box::new(return_type),
+                    },
+                    nullable
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_function_parameters_and_containers() {
+        let inner = Type::new(
+            TypeKind::Func {
+                parameters: vec![Type::new(TypeKind::I32, false)],
+                return_type: Box::new(Type::new(TypeKind::I64, false)),
+            },
+            false,
+        );
+        assert_eq!(
+            parse("func<func<i32 -> i64> -> boolean>").unwrap(),
+            Type::new(
+                TypeKind::Func {
+                    parameters: vec![inner.clone()],
+                    return_type: Box::new(Type::new(TypeKind::Boolean, false)),
+                },
+                false
+            ),
+        );
+        assert_eq!(
+            parse("list<func<i32 -> i64>>").unwrap(),
+            Type::list(inner, false)
+        );
+        assert_eq!(
+            parse("func<map<string, i64> -> boolean>").unwrap(),
+            Type::new(
+                TypeKind::Func {
+                    parameters: vec![Type::map(
+                        Type::new(TypeKind::String, false),
+                        Type::new(TypeKind::I64, false),
+                        false,
+                    )],
+                    return_type: Box::new(Type::new(TypeKind::Boolean, false)),
+                },
+                false
+            ),
+        );
+    }
+
+    #[test]
+    fn multiple_function_parameters_require_parentheses() {
+        for source in [
+            "func<i32, i64 -> boolean>",
+            "func<list<i32>, map<string, i64> -> boolean>",
+            "func<func<i32 -> i64>, i32 -> boolean>",
+            "list<func<i32, i64 -> boolean>>",
+            "func<i32 -> func<i32, i64 -> boolean>>",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn function_parameters_cannot_be_empty() {
+        for source in [
+            "func<(i32,) -> i64>",
+            "func<(i32, ) -> i64>",
+            "func<(,i32) -> i64>",
+            "func<(i32,,i64) -> boolean>",
+            "func<(func<i32 -> i64>,) -> boolean>",
+            "func<() -> i64>",
+            "func<i32, i64>",
+        ] {
+            assert!(
+                matches!(
+                    parse(source),
+                    Err(ExtensionTypeError::ParseType(TypeParseError::Syntax { .. })),
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn whitespace_between_tokens() {
+        assert_eq!(
+            parse(" Map ? < string , List < i32 > > ").unwrap(),
+            Type::map(
+                Type::new(TypeKind::String, false),
+                Type::list(Type::new(TypeKind::I32, false), false),
+                true,
+            ),
+        );
+    }
+
+    #[test]
+    fn malformed_types_and_trailing_tokens_are_rejected() {
+        for source in [
+            "",
+            "list<i32",
+            "i32 i64",
+            "list<i32>>",
+            "func<i32 -> i64>garbage",
+            "func<(i32 -> i64>",
+        ] {
+            assert!(parse(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn variations_are_not_supported() {
+        for source in ["i32[1]", "Foo?[1]", "u!bar[2]"] {
+            assert_eq!(
+                parse(source),
+                Err(ExtensionTypeError::ParseType(
+                    TypeParseError::UnsupportedVariation(source.to_string()),
+                )),
+            );
+        }
+    }
+
+    #[test]
+    fn parse_multiline_returns_preserve_assignment_order() {
+        assert_eq!(
+            parse_return_type("P = 10\nS = 2\ndecimal<P, S>").unwrap(),
+            ReturnType::Derivation {
+                assignments: vec![
+                    IntegerAssignment {
+                        name: "P".into(),
+                        value: IntegerParameter::Literal(10)
+                    },
+                    IntegerAssignment {
+                        name: "S".into(),
+                        value: IntegerParameter::Literal(2)
+                    },
+                ],
+                return_type: Type::new(
+                    TypeKind::Decimal {
+                        precision: IntegerParameter::Variable("P".into()),
+                        scale: IntegerParameter::Variable("S".into()),
+                    },
+                    false
+                ),
+            }
+        );
+    }
     #[test]
     fn parse_conditionals_retain_the_condition_and_both_branches() {
         let condition = BooleanExpr::Compare {
@@ -702,8 +1011,8 @@ mod tests {
             then_value: Box::new(IntegerParameter::Literal(10)),
             else_value: Box::new(IntegerParameter::Variable("L".into())),
         };
-        let element = TypeExpr::Simple("varchar", vec![TypeExprParam::Integer(length)], false);
-        let expected = TypeExpr::Simple("list", vec![TypeExprParam::Type(element)], false);
+        let element = Type::new(TypeKind::VarChar { length }, false);
+        let expected = Type::list(element, false);
         assert_eq!(parse("list<varchar<L > 10 ? 10 : L>>").unwrap(), expected);
     }
 
@@ -711,25 +1020,17 @@ mod tests {
     fn parse_nullable_types_do_not_start_conditionals() {
         assert_eq!(
             parse("list<any1?>").unwrap(),
-            TypeExpr::Simple(
-                "list",
-                vec![TypeExprParam::Type(TypeExpr::TypeVariable(1, true))],
-                false,
-            )
+            Type::list(Type::new(TypeKind::Variable { id: 1 }, true), false),
         );
         assert_eq!(
             parse("map<string, any?>").unwrap(),
-            TypeExpr::Simple(
-                "map",
-                vec![
-                    TypeExprParam::Type(TypeExpr::Simple("string", vec![], false)),
-                    TypeExprParam::Type(TypeExpr::Simple("any", vec![], true)),
-                ],
+            Type::map(
+                Type::new(TypeKind::String, false),
+                Type::new(TypeKind::Any, true),
                 false,
-            )
+            ),
         );
     }
-
     #[test]
     fn malformed_multiline_returns_are_rejected() {
         for source in [
@@ -748,11 +1049,11 @@ mod tests {
 
     #[test]
     fn parse_return_types_allow_no_assignments() {
-        let parsed = parse_return_type("i32\n").unwrap();
-        assert!(parsed.assignments.is_empty());
-        assert_eq!(parsed.return_type, TypeExpr::Simple("i32", vec![], false));
+        assert_eq!(
+            parse_return_type("i32\n").unwrap(),
+            ReturnType::Type(Type::new(TypeKind::I32, false)),
+        );
     }
-
     #[test]
     fn calls_retain_function_and_ordered_arguments() {
         assert_eq!(
@@ -847,12 +1148,11 @@ mod tests {
     fn numeric_parameters_have_explicit_integer_nodes() {
         assert_eq!(
             parse("decimal<P, 2>").unwrap(),
-            TypeExpr::Simple(
-                "decimal",
-                vec![
-                    TypeExprParam::Integer(IntegerParameter::Variable("P".into())),
-                    TypeExprParam::Integer(IntegerParameter::Literal(2)),
-                ],
+            Type::new(
+                TypeKind::Decimal {
+                    precision: IntegerParameter::Variable("P".into()),
+                    scale: IntegerParameter::Literal(2),
+                },
                 false
             )
         );
@@ -898,9 +1198,9 @@ mod tests {
         ] {
             assert_eq!(
                 parse(source),
-                Ok(TypeExpr::UserDefined(
-                    "box",
-                    vec![TypeExprParam::Integer(IntegerParameter::Literal(expected))],
+                Ok(Type::extension_with_params(
+                    "box".into(),
+                    vec![TypeParameter::Integer(IntegerParameter::Literal(expected))],
                     false
                 )),
                 "{source}"
@@ -908,8 +1208,8 @@ mod tests {
         }
         assert_eq!(
             parse("u!box<9223372036854775808>"),
-            Err(TypeParseError::InvalidInteger(
-                "9223372036854775808".to_string()
+            Err(ExtensionTypeError::ParseType(
+                TypeParseError::InvalidInteger("9223372036854775808".to_string())
             ))
         );
     }
@@ -926,23 +1226,15 @@ mod tests {
     }
 
     #[test]
-    fn keyword_names_keep_their_spelling() {
-        assert_eq!(
-            parse("LiSt<DeCiMaL<P, S>>").unwrap(),
-            TypeExpr::Simple(
-                "LiSt",
-                vec![TypeExprParam::Type(parse("DeCiMaL<P, S>").unwrap())],
-                false
-            ),
-        );
+    fn keyword_names_are_normalized() {
+        assert_eq!(parse("LiSt<DeCiMaL<P, S>>"), parse("list<decimal<P, S>>"));
     }
-
     #[test]
     fn numbered_type_variables_are_case_insensitive() {
         for (source, id, nullable) in [("any0", 0, false), ("ANY1", 1, false), ("Any9?", 9, true)] {
             assert_eq!(
                 parse(source).unwrap(),
-                TypeExpr::TypeVariable(id, nullable),
+                Type::new(TypeKind::Variable { id }, nullable),
                 "{source}"
             );
         }
@@ -957,24 +1249,31 @@ mod tests {
         ] {
             assert_eq!(
                 parse(source),
-                Err(TypeParseError::UnsupportedNumericExpression(
-                    source.to_string()
+                Err(ExtensionTypeError::ParseType(
+                    TypeParseError::UnsupportedNumericExpression(source.to_string())
                 )),
             );
         }
     }
 
     #[test]
-    fn grammar_features_without_an_ast_form_are_rejected() {
+    fn unsupported_grammar_features_are_rejected() {
         for source in ["nstruct<a: i32>", "ext.u!point"] {
             assert!(
-                matches!(parse(source), Err(TypeParseError::UnsupportedSyntax { .. })),
+                matches!(
+                    parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::UnsupportedSyntax { .. }
+                    ))
+                ),
                 "{source}"
             );
         }
         assert_eq!(
             parse("10"),
-            Err(TypeParseError::ExpectedType("10".to_string()))
+            Err(ExtensionTypeError::ParseType(TypeParseError::ExpectedType(
+                "10".to_string()
+            )))
         );
     }
 
@@ -982,7 +1281,10 @@ mod tests {
     fn syntax_errors_report_the_offending_byte() {
         assert!(matches!(
             parse("list<i32)"),
-            Err(TypeParseError::Syntax { column: 8, .. })
+            Err(ExtensionTypeError::ParseType(TypeParseError::Syntax {
+                column: 8,
+                ..
+            }))
         ));
     }
 }

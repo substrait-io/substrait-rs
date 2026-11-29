@@ -4,7 +4,6 @@
 
 use std::fmt;
 
-use super::type_ast::TypeExpr;
 use super::types::{ExtensionTypeError, IntegerParameter, Type};
 
 /// A return type or a program deriving its numeric parameters.
@@ -30,39 +29,18 @@ pub struct IntegerAssignment {
     pub value: IntegerParameter,
 }
 
-pub(super) struct ReturnTypeExpr<'a> {
-    pub assignments: Vec<IntegerAssignment>,
-    pub return_type: TypeExpr<'a>,
-}
-
 impl ReturnType {
     /// Parse a plain type or ordered integer assignments followed by a final type.
     ///
     /// Assignment names are retained without binding or evaluation.
     pub fn parse(source: &str) -> Result<Self, ExtensionTypeError> {
-        Self::try_from(super::type_parser::parse_return_type(source)?)
+        super::type_parser::parse_return_type(source)
     }
 }
 
 impl From<Type> for ReturnType {
     fn from(value: Type) -> Self {
         Self::Type(value)
-    }
-}
-
-impl TryFrom<ReturnTypeExpr<'_>> for ReturnType {
-    type Error = ExtensionTypeError;
-
-    fn try_from(value: ReturnTypeExpr<'_>) -> Result<Self, Self::Error> {
-        let return_type = Type::try_from(value.return_type)?;
-        Ok(if value.assignments.is_empty() {
-            Self::Type(return_type)
-        } else {
-            Self::Derivation {
-                assignments: value.assignments,
-                return_type,
-            }
-        })
     }
 }
 

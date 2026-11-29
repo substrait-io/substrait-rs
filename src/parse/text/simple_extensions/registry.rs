@@ -575,7 +575,7 @@ scalar_functions:
 
     #[test]
     fn invalid_return_parameter_is_reported_even_with_a_valid_overload() {
-        use super::super::type_ast::TypeParseError;
+        use super::super::type_parser::TypeParseError;
 
         for return_type in ["varchar<i32>", "list<1>"] {
             let yaml = format!(
@@ -659,7 +659,7 @@ scalar_functions:
 
     #[test]
     fn malformed_addition_returns_are_reported() {
-        use super::super::type_ast::TypeParseError;
+        use super::super::type_parser::TypeParseError;
 
         let raw = extension_with_custom_type_reference(
             "extension:example.com:malformed",
@@ -772,7 +772,7 @@ scalar_functions:
     #[cfg(feature = "extensions")]
     #[test]
     fn test_core_scalar_declarations_parse_without_skipping() {
-        use super::super::{ReturnType, Type, TypeExpr};
+        use super::super::{ReturnType, Type};
         use crate::text::simple_extensions::{ArgumentsItem, Type as RawType};
         use std::collections::HashMap;
 
@@ -801,8 +801,7 @@ scalar_functions:
                             ArgumentsItem::TypeArg(argument) => &argument.type_,
                             ArgumentsItem::EnumerationArg(_) => continue,
                         };
-                        let expression = TypeExpr::parse(source).unwrap();
-                        Type::try_from(expression).unwrap_or_else(|error| {
+                        Type::parse(source).unwrap_or_else(|error| {
                             panic!("{urn}/{} argument: {error}", function.name)
                         });
                     }
