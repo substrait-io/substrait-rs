@@ -660,7 +660,7 @@ scalar_functions:
     #[test]
     fn integer_parameter_requires_an_argument_name() {
         use super::super::type_ast::TypeParseError;
-        use super::super::{IntegerParameter, TypeKind};
+        use super::super::{IntegerParameter, ReturnType, Type, TypeKind};
 
         let raw = extension_with_custom_type_reference(
             "extension:example.com:argument_reference",
@@ -674,12 +674,15 @@ scalar_functions:
             .get_scalar_function("argument_reference")
             .unwrap();
         assert_eq!(
-            function.impls[0].return_type.kind,
-            TypeKind::VarChar {
-                length: IntegerParameter::ValueArgumentReference {
-                    name: "length".into()
+            function.impls[0].return_type,
+            ReturnType::Type(Type::new(
+                TypeKind::VarChar {
+                    length: IntegerParameter::ValueArgumentReference {
+                        name: "length".into()
+                    },
                 },
-            },
+                false,
+            )),
         );
 
         let raw = extension_with_custom_type_reference(
