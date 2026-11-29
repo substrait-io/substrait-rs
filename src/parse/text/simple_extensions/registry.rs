@@ -653,6 +653,28 @@ scalar_functions:
     }
 
     #[test]
+    fn incorrect_numeric_call_argument_counts_are_reported() {
+        use super::super::type_ast::TypeParseError;
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:invalid_call",
+            "invalid_call",
+            "varchar<min(L)>",
+            vec![],
+        );
+        assert!(matches!(
+            ExtensionFile::create(raw),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::TypeParseError(TypeParseError::InvalidArgumentCount {
+                    function,
+                    expected: 2,
+                    actual: 1,
+                })
+            )) if function == "min"
+        ));
+    }
+
+    #[test]
     fn malformed_addition_returns_are_reported() {
         use super::super::type_ast::TypeParseError;
 

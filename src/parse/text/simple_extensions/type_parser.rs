@@ -229,8 +229,19 @@ impl<'a> TreeConverter<'a> {
                         ));
                     }
                 };
-                let arguments = call
-                    .expr_all()
+                let arguments = call.expr_all();
+                let expected = match function {
+                    NumericFunction::Min | NumericFunction::Max => 2,
+                    NumericFunction::IntegerParameter => 1,
+                };
+                if arguments.len() != expected {
+                    return Err(TypeParseError::InvalidArgumentCount {
+                        function: name.to_string(),
+                        expected,
+                        actual: arguments.len(),
+                    });
+                }
+                let arguments = arguments
                     .iter()
                     .map(|expr| self.integer_expr(expr))
                     .collect::<Result<_, _>>()?;
@@ -491,6 +502,41 @@ mod tests {
         }
         for source in ["max(i32, 2)", "max(any1, 2)", "unknown(P)"] {
             assert!(parse_integer_parameter(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn calls_reject_incorrect_argument_counts() {
+        for (source, function, expected, actual) in [
+            ("min()", "min", 2, 0),
+            ("min(P)", "min", 2, 1),
+            ("min(P, S, 1)", "min", 2, 3),
+            ("max()", "max", 2, 0),
+            ("MAX(P)", "MAX", 2, 1),
+            ("max(P, S, 1)", "max", 2, 3),
+            ("integer_parameter()", "integer_parameter", 1, 0),
+            ("integer_parameter(P, S)", "integer_parameter", 1, 2),
+            ("min(max(P), 38)", "max", 2, 1),
+        ] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::InvalidArgumentCount {
+                    function: function.into(),
+                    expected,
+                    actual,
+                }),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_calls_remain_unsupported_regardless_of_argument_count() {
+        for source in ["unknown()", "unknown(P)", "unknown(P, S, 1)"] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::UnsupportedNumericExpression(source.into())),
+            );
         }
     }
 
