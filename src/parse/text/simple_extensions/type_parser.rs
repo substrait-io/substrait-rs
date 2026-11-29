@@ -162,6 +162,41 @@ impl<'a> TreeConverter<'a> {
     /// Convert an `expr` that must be a type, such as a top-level type or a
     /// function's return type. `10` is rejected here.
     fn expr_as_type(&self, expr: &ExprContextAll<'a>) -> Result<TypeExpr<'a>, TypeParseError> {
+        match expr {
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                return self
+                    .expr_as_type(&grouped.expr().expect("parentheses contain an expression"));
+            }
+            ExprContextAll::TernaryContext(conditional) => {
+                self.boolean_expr(
+                    conditional
+                        .ifExpr
+                        .as_ref()
+                        .expect("conditional has a condition"),
+                )?;
+                let then_value = self.expr(
+                    conditional
+                        .thenExpr
+                        .as_ref()
+                        .expect("conditional has a true branch"),
+                )?;
+                let else_value = self.expr(
+                    conditional
+                        .elseExpr
+                        .as_ref()
+                        .expect("conditional has a false branch"),
+                )?;
+                if matches!(
+                    (then_value, else_value),
+                    (TypeExprParam::Type(_), TypeExprParam::Type(_))
+                ) {
+                    return Err(TypeParseError::UnsupportedNumericExpression(
+                        self.source.to_string(),
+                    ));
+                }
+            }
+            _ => {}
+        }
         match self.expr(expr)? {
             TypeExprParam::Type(type_expr) => Ok(type_expr),
             TypeExprParam::Integer(value) => Err(TypeParseError::ExpectedType(value.to_string())),
@@ -597,6 +632,36 @@ fn has_question_mark<'a>(node: &(dyn SubstraitTypeParserContext<'a> + 'a)) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn type_valued_return_conditionals_are_unsupported() {
+        for source in ["1 > 0 ? i32 : i64", "(1 > 0 ? i32 : i64)"] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(TypeParseError::UnsupportedNumericExpression(_))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn types_in_integer_positions_are_still_errors() {
+        for source in [
+            "varchar<i32>",
+            "varchar<1 > 0 ? i32 : i64>",
+            "1 > 0 ? i32 : 2",
+        ] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(TypeParseError::ExpectedInteger(_))
+                ),
+                "{source}"
+            );
+        }
+    }
 
     #[test]
     fn non_integer_assignments_are_unsupported() {
