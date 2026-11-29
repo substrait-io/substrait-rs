@@ -765,7 +765,12 @@ scalar_functions:
 
     #[test]
     fn unsupported_derivations_do_not_discard_supported_functions() {
-        for return_type in ["T = i32\nlist<T>", "is_wide = P > 18\ndecimal<18, 0>"] {
+        for return_type in [
+            "T = i32\nlist<T>",
+            "T = point?\nlist<T>",
+            "T = (point?)\nlist<T>",
+            "is_wide = P > 18\ndecimal<18, 0>",
+        ] {
             let mut raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",
                 "unsupported",
