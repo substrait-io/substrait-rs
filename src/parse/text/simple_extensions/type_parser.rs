@@ -21,7 +21,7 @@ use substrait_antlr::substrait_type::substraittypeparser::{self as tokens, *};
 use substrait_antlr::substrait_type::{SubstraitTypeLexer, SubstraitTypeParser};
 
 use super::boolean_expr::{BooleanExpr, ComparisonOp};
-use super::return_type::{IntegerAssignment, ReturnType};
+use super::return_type::{Assignment, AssignmentValue, ReturnType};
 use super::types::{
     BinaryOp, CustomType, ExtensionTypeError, IntegerParameter, NumericFunction, Type, TypeKind,
     TypeParameter, primitive_builtin,
@@ -96,9 +96,9 @@ pub(super) fn parse_return_type(source: &str) -> Result<ReturnType, ExtensionTyp
                     let name = converter
                         .terminal_text(&program.Identifier(index).expect("assignment has a name"));
                     converter.integer_name(name)?;
-                    Ok(IntegerAssignment {
+                    Ok(Assignment {
                         name: name.to_string(),
-                        value: converter.integer_expr(value)?,
+                        value: converter.assignment_value(value)?,
                     })
                 })
                 .collect::<Result<_, TypeParseError>>()?;
@@ -208,6 +208,34 @@ impl<'a> TreeConverter<'a> {
             ExprContextAll::ParenExpressionContext(grouped) => {
                 self.expr_as_type(&grouped.expr().expect("parentheses contain an expression"))
             }
+            ExprContextAll::TernaryContext(conditional) => {
+                self.boolean_expr(
+                    conditional
+                        .ifExpr
+                        .as_ref()
+                        .expect("conditional has a condition"),
+                )?;
+                let then_value = self.expr_as_type(
+                    conditional
+                        .thenExpr
+                        .as_ref()
+                        .expect("conditional has a true branch"),
+                );
+                let else_value = self.expr_as_type(
+                    conditional
+                        .elseExpr
+                        .as_ref()
+                        .expect("conditional has a false branch"),
+                );
+                if then_value.is_ok() && else_value.is_ok() {
+                    return Err(TypeParseError::UnsupportedNumericExpression(
+                        self.source.to_string(),
+                    )
+                    .into());
+                }
+                let value = self.integer_expr(expr)?;
+                Err(TypeParseError::ExpectedType(value.to_string()).into())
+            }
             _ => {
                 let value = self.integer_expr(expr)?;
                 Err(TypeParseError::ExpectedType(value.to_string()).into())
@@ -253,6 +281,26 @@ impl<'a> TreeConverter<'a> {
             ExprContextAll::ParenExpressionContext(grouped) => self
                 .extension_parameter(&grouped.expr().expect("parentheses contain an expression")),
             _ => Ok(TypeParameter::Integer(self.integer_expr(expr)?)),
+        }
+    }
+
+    fn assignment_value(
+        &self,
+        expr: &ExprContextAll<'a>,
+    ) -> Result<AssignmentValue, TypeParseError> {
+        match expr {
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                self.assignment_value(&grouped.expr().expect("parentheses contain an expression"))
+            }
+            ExprContextAll::TypeLiteralContext(_)
+            | ExprContextAll::ComparisonContext(_)
+            | ExprContextAll::EqualityContext(_)
+            | ExprContextAll::AndContext(_)
+            | ExprContextAll::OrContext(_)
+            | ExprContextAll::NotExprContext(_) => Err(
+                TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
+            ),
+            _ => self.integer_expr(expr).map(AssignmentValue::Integer),
         }
     }
 
@@ -661,6 +709,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn type_valued_return_conditionals_are_unsupported() {
+        for source in ["1 > 0 ? i32 : i64", "(1 > 0 ? i32 : i64)"] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::UnsupportedNumericExpression(_)
+                    ))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn types_in_integer_positions_are_still_errors() {
+        for source in [
+            "varchar<i32>",
+            "varchar<1 > 0 ? i32 : i64>",
+            "1 > 0 ? i32 : 2",
+        ] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::ExpectedInteger(_)
+                    ))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_integer_assignments_are_unsupported() {
+        for source in ["T = i32\nlist<T>", "is_wide = P > 18\ndecimal<18, 0>"] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::UnsupportedNumericExpression(_)
+                    ))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn simple_types_and_nullability() {
         for (source, kind, nullable) in [
             ("i32", TypeKind::I32, false),
@@ -897,13 +994,13 @@ mod tests {
             parse_return_type("P = 10\nS = 2\ndecimal<P, S>").unwrap(),
             ReturnType::Derivation {
                 assignments: vec![
-                    IntegerAssignment {
+                    Assignment {
                         name: "P".into(),
-                        value: IntegerParameter::Literal(10)
+                        value: AssignmentValue::Integer(IntegerParameter::Literal(10))
                     },
-                    IntegerAssignment {
+                    Assignment {
                         name: "S".into(),
-                        value: IntegerParameter::Literal(2)
+                        value: AssignmentValue::Integer(IntegerParameter::Literal(2))
                     },
                 ],
                 return_type: Type::new(

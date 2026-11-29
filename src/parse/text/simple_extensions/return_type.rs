@@ -14,19 +14,38 @@ pub enum ReturnType {
     /// Ordered assignments followed by the final return type.
     Derivation {
         /// Assignments in source order, retained without evaluation.
-        assignments: Vec<IntegerAssignment>,
+        assignments: Vec<Assignment>,
         /// The final type, which may refer to assigned names.
         return_type: Type,
     },
 }
 
-/// An assignment to a named integer parameter in a return derivation.
+/// An assignment to a named parameter in a return derivation.
 #[derive(Clone, Debug, PartialEq)]
-pub struct IntegerAssignment {
+pub struct Assignment {
     /// The parameter being assigned.
     pub name: String,
     /// The unevaluated expression assigned to the parameter.
-    pub value: IntegerParameter,
+    pub value: AssignmentValue,
+}
+
+/// A supported assignment expression, retained without evaluation.
+///
+/// Only integer-valued assignments are currently supported. The derivation
+/// language also allows boolean and type values, which may be supported later.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq)]
+pub enum AssignmentValue {
+    /// An integer literal, parameter, or expression.
+    Integer(IntegerParameter),
+}
+
+impl fmt::Display for AssignmentValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Integer(value) => write!(f, "{value}"),
+        }
+    }
 }
 
 impl ReturnType {
