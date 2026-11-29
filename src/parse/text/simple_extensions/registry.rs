@@ -658,6 +658,70 @@ scalar_functions:
     }
 
     #[test]
+    fn integer_parameter_requires_an_argument_name() {
+        use super::super::type_ast::TypeParseError;
+        use super::super::{IntegerParameter, ReturnType, Type, TypeKind};
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:argument_reference",
+            "argument_reference",
+            "varchar<integer_parameter(length)>",
+            vec![],
+        );
+        let file = ExtensionFile::create(raw).unwrap();
+        let function = file
+            .extension()
+            .get_scalar_function("argument_reference")
+            .unwrap();
+        assert_eq!(
+            function.impls[0].return_type,
+            ReturnType::Type(Type::new(
+                TypeKind::VarChar {
+                    length: IntegerParameter::ValueArgumentReference {
+                        name: "length".into()
+                    },
+                },
+                false,
+            )),
+        );
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:invalid_argument_reference",
+            "invalid_argument_reference",
+            "varchar<integer_parameter(3)>",
+            vec![],
+        );
+        assert!(matches!(
+            ExtensionFile::create(raw),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::TypeParseError(TypeParseError::ExpectedArgumentName(_))
+            ))
+        ));
+    }
+
+    #[test]
+    fn incorrect_numeric_call_argument_counts_are_reported() {
+        use super::super::type_ast::TypeParseError;
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:invalid_call",
+            "invalid_call",
+            "varchar<min(L)>",
+            vec![],
+        );
+        assert!(matches!(
+            ExtensionFile::create(raw),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::TypeParseError(TypeParseError::InvalidArgumentCount {
+                    function,
+                    expected: 2,
+                    actual: 1,
+                })
+            )) if function == "min"
+        ));
+    }
+
+    #[test]
     fn malformed_addition_returns_are_reported() {
         use super::super::type_ast::TypeParseError;
 
@@ -722,17 +786,49 @@ scalar_functions:
     }
 
     #[test]
+    fn nullable_type_assignments_do_not_discard_supported_functions() {
+        for return_type in ["T = point?\nlist<T>", "T = (point?)\nlist<T>"] {
+            let mut raw = extension_with_custom_type_reference(
+                "extension:example.com:unsupported",
+                "unsupported",
+                return_type,
+                vec![],
+            );
+            let mut supported = raw.scalar_functions[0].clone();
+            supported.name = "supported".into();
+            supported.impls[0].return_ = crate::text::simple_extensions::ReturnValue(
+                crate::text::simple_extensions::Type::String("i32".into()),
+            );
+            raw.scalar_functions.push(supported);
+
+            let file = ExtensionFile::create(raw).unwrap();
+            assert!(
+                file.extension()
+                    .get_scalar_function("unsupported")
+                    .is_none(),
+                "{return_type}"
+            );
+            assert!(
+                file.extension().get_scalar_function("supported").is_some(),
+                "{return_type}"
+            );
+        }
+    }
+
+    #[test]
     fn unsupported_derivations_do_not_discard_supported_functions() {
         for return_type in [
             "1 > 0 ? i32 : i64",
             "(1 > 0 ? i32 : i64)",
             "T = i32\nlist<T>",
-            "T = point?\nlist<T>",
-            "T = (point?)\nlist<T>",
             "T = 1 > 0 ? i32 : i64\nlist<T>",
             "T = 1 > 0 ? (1 > 0 ? i32 : i64) : i64\nlist<T>",
+            "T = IF 1 > 0 THEN i32 ELSE i64\nlist<T>",
+            "T = IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64\nlist<T>",
             "1 > 0 ? (1 > 0 ? i32 : i64) : i64",
             "1 > 0 ? i32 : (1 > 0 ? i32 : i64)",
+            "IF 1 > 0 THEN i32 ELSE i64",
+            "IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64",
             "is_wide = P > 18\ndecimal<18, 0>",
         ] {
             let mut raw = extension_with_custom_type_reference(

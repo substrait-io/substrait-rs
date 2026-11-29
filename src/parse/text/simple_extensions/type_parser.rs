@@ -167,7 +167,9 @@ impl<'a> TreeConverter<'a> {
                 return self
                     .expr_as_type(&grouped.expr().expect("parentheses contain an expression"));
             }
-            ExprContextAll::TernaryContext(_) if self.is_type_expression(expr)? => {
+            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_)
+                if self.is_type_expression(expr)? =>
+            {
                 return Err(TypeParseError::UnsupportedNumericExpression(
                     self.source.to_string(),
                 ));
@@ -227,29 +229,32 @@ impl<'a> TreeConverter<'a> {
             ExprContextAll::ParenExpressionContext(grouped) => {
                 self.is_type_expression(&grouped.expr().expect("parentheses contain an expression"))
             }
-            ExprContextAll::TernaryContext(conditional) => {
-                self.boolean_expr(
-                    conditional
-                        .ifExpr
-                        .as_ref()
-                        .expect("conditional has a condition"),
-                )?;
-                let then_is_type = self.is_type_expression(
-                    conditional
-                        .thenExpr
-                        .as_ref()
-                        .expect("conditional has a true branch"),
-                )?;
-                let else_is_type = self.is_type_expression(
-                    conditional
-                        .elseExpr
-                        .as_ref()
-                        .expect("conditional has a false branch"),
-                )?;
-                Ok(then_is_type && else_is_type)
-            }
+            ExprContextAll::TernaryContext(conditional) => self.is_type_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
+            ExprContextAll::IfExprContext(conditional) => self.is_type_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
             _ => Ok(false),
         }
+    }
+
+    fn is_type_conditional(
+        &self,
+        condition: &Option<Rc<ExprContextAll<'a>>>,
+        then_expr: &Option<Rc<ExprContextAll<'a>>>,
+        else_expr: &Option<Rc<ExprContextAll<'a>>>,
+    ) -> Result<bool, TypeParseError> {
+        self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?;
+        let then_is_type =
+            self.is_type_expression(then_expr.as_ref().expect("conditional has a true branch"))?;
+        let else_is_type =
+            self.is_type_expression(else_expr.as_ref().expect("conditional has a false branch"))?;
+        Ok(then_is_type && else_is_type)
     }
 
     fn assignment_value(
@@ -271,9 +276,13 @@ impl<'a> TreeConverter<'a> {
             ExprContextAll::ParameterNameContext(name) if name.QMark().is_some() => Err(
                 TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
             ),
-            ExprContextAll::TernaryContext(_) if self.is_type_expression(expr)? => Err(
-                TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
-            ),
+            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_)
+                if self.is_type_expression(expr)? =>
+            {
+                Err(TypeParseError::UnsupportedNumericExpression(
+                    self.source.to_string(),
+                ))
+            }
             _ => self.integer_expr(expr).map(AssignmentValue::Integer),
         }
     }
@@ -362,18 +371,48 @@ impl<'a> TreeConverter<'a> {
             }),
             ExprContextAll::FunctionCallContext(call) => {
                 let name = self.terminal_text(&call.Identifier().expect("call has a name"));
+                let arguments = call.expr_all();
+                if name.eq_ignore_ascii_case("integer_parameter") {
+                    if arguments.len() != 1 {
+                        return Err(TypeParseError::InvalidArgumentCount {
+                            function: name.to_string(),
+                            expected: 1,
+                            actual: arguments.len(),
+                        });
+                    }
+                    return match arguments[0].as_ref() {
+                        ExprContextAll::ParameterNameContext(argument)
+                            if argument.QMark().is_none() =>
+                        {
+                            let name = self.terminal_text(
+                                &argument.Identifier().expect("parameter has a name"),
+                            );
+                            Ok(IntegerParameter::ValueArgumentReference {
+                                name: name.to_string(),
+                            })
+                        }
+                        _ => Err(TypeParseError::ExpectedArgumentName(
+                            self.source.to_string(),
+                        )),
+                    };
+                }
                 let function = match name.to_ascii_lowercase().as_str() {
                     "min" => NumericFunction::Min,
                     "max" => NumericFunction::Max,
-                    "integer_parameter" => NumericFunction::IntegerParameter,
                     _ => {
                         return Err(TypeParseError::UnsupportedNumericExpression(
                             self.source.to_string(),
                         ));
                     }
                 };
-                let arguments = call
-                    .expr_all()
+                if arguments.len() != 2 {
+                    return Err(TypeParseError::InvalidArgumentCount {
+                        function: name.to_string(),
+                        expected: 2,
+                        actual: arguments.len(),
+                    });
+                }
+                let arguments = arguments
                     .iter()
                     .map(|expr| self.integer_expr(expr))
                     .collect::<Result<_, _>>()?;
@@ -655,6 +694,8 @@ mod tests {
             "(1 > 0 ? i32 : i64)",
             "1 > 0 ? (1 > 0 ? i32 : i64) : i64",
             "1 > 0 ? i32 : (1 > 0 ? i32 : i64)",
+            "IF 1 > 0 THEN i32 ELSE i64",
+            "IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64",
         ] {
             assert!(
                 matches!(
@@ -694,6 +735,8 @@ mod tests {
             "T = 1 > 0 ? i32 : i64\nlist<T>",
             "T = (1 > 0 ? i32 : i64)\nlist<T>",
             "T = 1 > 0 ? (1 > 0 ? i32 : i64) : i64\nlist<T>",
+            "T = IF 1 > 0 THEN i32 ELSE i64\nlist<T>",
+            "T = IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64\nlist<T>",
             "is_wide = P > 18\ndecimal<18, 0>",
         ] {
             assert!(
@@ -920,6 +963,89 @@ mod tests {
         }
         for source in ["max(i32, 2)", "max(any1, 2)", "unknown(P)"] {
             assert!(parse_integer_parameter(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn integer_parameter_retains_an_argument_name_instead_of_an_integer_expression() {
+        for source in [
+            "integer_parameter(precision)",
+            "INTEGER_PARAMETER(precision)",
+        ] {
+            let reference = parse_integer_parameter(source).unwrap();
+            assert_eq!(
+                reference,
+                IntegerParameter::ValueArgumentReference {
+                    name: "precision".into(),
+                },
+            );
+            assert!(!reference.is_concrete());
+            assert_eq!(reference.to_string(), "integer_parameter(precision)");
+            assert_eq!(
+                parse_integer_parameter(&reference.to_string()).unwrap(),
+                reference
+            );
+            assert_ne!(reference, parse_integer_parameter("precision").unwrap());
+        }
+
+        let source = "min(integer_parameter(precision) + 1, 38)";
+        let expression = parse_integer_parameter(source).unwrap();
+        assert_eq!(
+            parse_integer_parameter(&expression.to_string()).unwrap(),
+            expression
+        );
+    }
+
+    #[test]
+    fn integer_parameter_rejects_arguments_that_are_not_bare_names() {
+        for source in [
+            "integer_parameter(3)",
+            "integer_parameter(P + 1)",
+            "integer_parameter(min(P, 38))",
+            "integer_parameter(precision?)",
+            "integer_parameter((precision))",
+            "integer_parameter(i32)",
+        ] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::ExpectedArgumentName(source.into())),
+                "{source}",
+            );
+        }
+    }
+
+    #[test]
+    fn calls_reject_incorrect_argument_counts() {
+        for (source, function, expected, actual) in [
+            ("min()", "min", 2, 0),
+            ("min(P)", "min", 2, 1),
+            ("min(P, S, 1)", "min", 2, 3),
+            ("max()", "max", 2, 0),
+            ("MAX(P)", "MAX", 2, 1),
+            ("max(P, S, 1)", "max", 2, 3),
+            ("integer_parameter()", "integer_parameter", 1, 0),
+            ("integer_parameter(P, S)", "integer_parameter", 1, 2),
+            ("min(max(P), 38)", "max", 2, 1),
+        ] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::InvalidArgumentCount {
+                    function: function.into(),
+                    expected,
+                    actual,
+                }),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_calls_remain_unsupported_regardless_of_argument_count() {
+        for source in ["unknown()", "unknown(P)", "unknown(P, S, 1)"] {
+            assert_eq!(
+                parse_integer_parameter(source),
+                Err(TypeParseError::UnsupportedNumericExpression(source.into())),
+            );
         }
     }
 
