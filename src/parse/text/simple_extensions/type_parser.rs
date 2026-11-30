@@ -209,6 +209,14 @@ impl<'a> TreeConverter<'a> {
                     .expr()
                     .expect("#ParenExpression wraps an expr"),
             ),
+            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_)
+                if self.is_type_expression(expr)? =>
+            {
+                Err(TypeParseError::UnsupportedSyntax {
+                    construct: "conditional",
+                    type_string: self.source.to_string(),
+                })
+            }
             ExprContextAll::AddSubContext(_)
             | ExprContextAll::MulDivContext(_)
             | ExprContextAll::FunctionCallContext(_)
@@ -703,6 +711,30 @@ mod tests {
                     Err(TypeParseError::UnsupportedNumericExpression(_))
                 ),
                 "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_type_conditionals_report_unsupported_types() {
+        for source in [
+            "list<1 > 0 ? i32 : i64>",
+            "list<(1 > 0 ? i32 : i64)>",
+            "list<IF 1 > 0 THEN i32 ELSE i64>",
+        ] {
+            let error = parse_return_type(source)
+                .err()
+                .expect("conditional is unsupported");
+            assert_eq!(
+                error,
+                TypeParseError::UnsupportedSyntax {
+                    construct: "conditional",
+                    type_string: source.to_string(),
+                }
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("conditional types are not supported yet: {source}")
             );
         }
     }
