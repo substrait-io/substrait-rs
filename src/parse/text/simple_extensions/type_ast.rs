@@ -57,12 +57,18 @@ mod tests {
     use super::super::types::{ExtensionTypeError, Type, TypeKind, TypeParameter};
     use super::*;
 
-    fn parse(expr: &str) -> TypeExpr<'_> {
-        TypeExpr::parse(expr).expect("parse succeeds")
-    }
-
     fn parse_type(expr: &str) -> Type {
         Type::parse(expr).expect("parse succeeds")
+    }
+
+    fn func(parameters: Vec<Type>, return_type: Type, nullable: bool) -> Type {
+        Type::new(
+            TypeKind::Func {
+                parameters,
+                return_type: Box::new(return_type),
+            },
+            nullable,
+        )
     }
 
     #[test]
@@ -137,68 +143,60 @@ mod tests {
         let cases = vec![
             (
                 "func<i32 -> i64>",
-                TypeExpr::Func(
-                    vec![TypeExprParam::Type(TypeExpr::Simple("i32", vec![], false))],
-                    Box::new(TypeExpr::Simple("i64", vec![], false)),
+                func(
+                    vec![Type::new(TypeKind::I32, false)],
+                    Type::new(TypeKind::I64, false),
                     false,
                 ),
             ),
             (
                 "FUNC?<any1 -> any2>",
-                TypeExpr::Func(
-                    vec![TypeExprParam::Type(TypeExpr::TypeVariable(1, false))],
-                    Box::new(TypeExpr::TypeVariable(2, false)),
+                func(
+                    vec![Type::new(TypeKind::Variable { id: 1 }, false)],
+                    Type::new(TypeKind::Variable { id: 2 }, false),
                     true,
                 ),
             ),
             (
                 "func<(i32, list<any1>) -> i64?>",
-                TypeExpr::Func(
+                func(
                     vec![
-                        TypeExprParam::Type(TypeExpr::Simple("i32", vec![], false)),
-                        TypeExprParam::Type(TypeExpr::Simple(
-                            "list",
-                            vec![TypeExprParam::Type(TypeExpr::TypeVariable(1, false))],
-                            false,
-                        )),
+                        Type::new(TypeKind::I32, false),
+                        Type::list(Type::new(TypeKind::Variable { id: 1 }, false), false),
                     ],
-                    Box::new(TypeExpr::Simple("i64", vec![], true)),
+                    Type::new(TypeKind::I64, true),
                     false,
                 ),
             ),
             (
                 "func<i32 -> func<i64 -> i64>>",
-                TypeExpr::Func(
-                    vec![TypeExprParam::Type(TypeExpr::Simple("i32", vec![], false))],
-                    Box::new(TypeExpr::Func(
-                        vec![TypeExprParam::Type(TypeExpr::Simple("i64", vec![], false))],
-                        Box::new(TypeExpr::Simple("i64", vec![], false)),
+                func(
+                    vec![Type::new(TypeKind::I32, false)],
+                    func(
+                        vec![Type::new(TypeKind::I64, false)],
+                        Type::new(TypeKind::I64, false),
                         false,
-                    )),
+                    ),
                     false,
                 ),
             ),
         ];
 
         for (expr, expected) in cases {
-            assert_eq!(parse(expr), expected, "unexpected parse for {expr}");
+            assert_eq!(parse_type(expr), expected, "unexpected parse for {expr}");
         }
     }
 
     #[test]
     fn test_nested_function_parameters_and_containers() {
-        let inner = parse("func<i32 -> i64>");
+        let inner = parse_type("func<i32 -> i64>");
         assert_eq!(
-            parse("func<func<i32 -> i64> -> boolean>"),
-            TypeExpr::Func(
-                vec![TypeExprParam::Type(inner.clone())],
-                Box::new(parse("boolean")),
-                false,
-            )
+            parse_type("func<func<i32 -> i64> -> boolean>"),
+            func(vec![inner.clone()], parse_type("boolean"), false)
         );
         assert_eq!(
-            parse("list<func<i32 -> i64>>"),
-            TypeExpr::Simple("list", vec![TypeExprParam::Type(inner)], false)
+            parse_type("list<func<i32 -> i64>>"),
+            Type::list(inner, false)
         );
     }
 
@@ -218,10 +216,10 @@ mod tests {
     #[test]
     fn test_single_function_parameter_can_contain_commas() {
         assert_eq!(
-            parse("func<map<string, i64> -> boolean>"),
-            TypeExpr::Func(
-                vec![TypeExprParam::Type(parse("map<string, i64>"))],
-                Box::new(parse("boolean")),
+            parse_type("func<map<string, i64> -> boolean>"),
+            func(
+                vec![parse_type("map<string, i64>")],
+                parse_type("boolean"),
                 false,
             )
         );
