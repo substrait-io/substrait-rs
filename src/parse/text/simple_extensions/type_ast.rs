@@ -54,6 +54,7 @@ impl<'a> TypeExpr<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::{ExtensionTypeError, Type};
     use super::*;
 
     fn parse(expr: &str) -> TypeExpr<'_> {
@@ -212,7 +213,7 @@ mod tests {
             "list<func<i32, i64 -> boolean>>",
             "func<i32 -> func<i32, i64 -> boolean>>",
         ] {
-            assert!(TypeExpr::parse(input).is_err(), "{input}");
+            assert!(Type::parse(input).is_err(), "{input}");
         }
     }
 
@@ -240,7 +241,10 @@ mod tests {
             "func<i32, i64>",
         ] {
             assert!(
-                matches!(TypeExpr::parse(input), Err(TypeParseError::Syntax { .. })),
+                matches!(
+                    Type::parse(input),
+                    Err(ExtensionTypeError::ParseType(TypeParseError::Syntax { .. }))
+                ),
                 "{input}"
             );
         }
@@ -271,7 +275,7 @@ mod tests {
             "func<i32 -> i64>garbage",
             "func<(i32 -> i64>",
         ] {
-            assert!(TypeExpr::parse(input).is_err(), "{input}");
+            assert!(Type::parse(input).is_err(), "{input}");
         }
     }
 
@@ -280,8 +284,10 @@ mod tests {
         let cases = vec!["i32[1]", "Foo?[1]", "u!bar[2]"];
 
         for expr in cases {
-            match TypeExpr::parse(expr) {
-                Err(TypeParseError::UnsupportedVariation(s)) => assert_eq!(s, expr),
+            match Type::parse(expr) {
+                Err(ExtensionTypeError::ParseType(TypeParseError::UnsupportedVariation(s))) => {
+                    assert_eq!(s, expr)
+                }
                 other => panic!("expected UnsupportedVariation for {expr}, got {other:?}"),
             }
         }
