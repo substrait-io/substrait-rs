@@ -746,7 +746,7 @@ fn has_question_mark<'a>(node: &(dyn SubstraitTypeParserContext<'a> + 'a)) -> bo
 #[cfg(test)]
 mod tests {
     use super::super::return_type::ReturnType;
-    use super::super::types::ExtensionTypeError;
+    use super::super::types::{ExtensionTypeError, Type};
     use super::*;
 
     #[test]
@@ -856,7 +856,7 @@ mod tests {
 
     #[test]
     fn parse_multiline_returns_preserve_assignment_order() {
-        let parsed = parse_return_type("P = 10\nS = 2\ndecimal<P, S>").unwrap();
+        let parsed = ReturnType::parse("P = 10\nS = 2\ndecimal<P, S>").unwrap();
         assert_eq!(
             parsed.assignments,
             vec![
@@ -872,12 +872,11 @@ mod tests {
         );
         assert_eq!(
             parsed.return_type,
-            TypeExpr::Simple(
-                "decimal",
-                vec![
-                    TypeExprParam::Integer(IntegerParameter::Variable("P".into())),
-                    TypeExprParam::Integer(IntegerParameter::Variable("S".into())),
-                ],
+            Type::new(
+                TypeKind::Decimal {
+                    precision: IntegerParameter::Variable("P".into()),
+                    scale: IntegerParameter::Variable("S".into()),
+                },
                 false,
             )
         );
@@ -1024,9 +1023,9 @@ mod tests {
 
     #[test]
     fn parse_return_types_allow_no_assignments() {
-        let parsed = parse_return_type("i32\n").unwrap();
+        let parsed = ReturnType::parse("i32\n").unwrap();
         assert!(parsed.assignments.is_empty());
-        assert_eq!(parsed.return_type, TypeExpr::Simple("i32", vec![], false));
+        assert_eq!(parsed.return_type, Type::new(TypeKind::I32, false));
     }
 
     #[test]
