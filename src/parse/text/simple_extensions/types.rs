@@ -1114,7 +1114,7 @@ fn parse_integer_parameter(
     param: &TypeExprParam<'_>,
     range: Option<RangeInclusive<i32>>,
 ) -> Result<IntegerParameter, ExtensionTypeError> {
-    let value = match param {
+    let parameter = match param {
         TypeExprParam::Type(TypeExpr::Simple(name, parameters, false))
             if parameters.is_empty()
                 && !TypeKind::is_name(name)
@@ -1124,23 +1124,36 @@ fn parse_integer_parameter(
                 )
                 && CustomType::validate_name(name).is_ok() =>
         {
-            return Ok(IntegerParameter::Variable(name.to_string()));
+            IntegerParameter::Variable(name.to_string())
         }
-        TypeExprParam::Integer(IntegerParameter::Literal(value)) => {
-            i32::try_from(*value).map_err(|_| ExtensionTypeError::InvalidParameterValue {
+        TypeExprParam::Integer(parameter) => parameter.clone(),
+        _ => {
+            return Err(ExtensionTypeError::InvalidParameterKind {
                 type_name: type_name.to_string(),
                 index,
-                value: *value,
-                expected: "an i32",
-            })
+                expected: "an integer",
+            });
         }
-        TypeExprParam::Integer(parameter) => return Ok(parameter.clone()),
-        _ => Err(ExtensionTypeError::InvalidParameterKind {
-            type_name: type_name.to_string(),
-            index,
-            expected: "an integer",
-        }),
-    }?;
+    };
+    validate_integer_parameter(type_name, index, parameter, range)
+}
+
+/// Validate a built-in numeric parameter, retaining symbolic expressions unchanged.
+pub(super) fn validate_integer_parameter(
+    type_name: &str,
+    index: usize,
+    parameter: IntegerParameter,
+    range: Option<RangeInclusive<i32>>,
+) -> Result<IntegerParameter, ExtensionTypeError> {
+    let IntegerParameter::Literal(value) = parameter else {
+        return Ok(parameter);
+    };
+    let value = i32::try_from(value).map_err(|_| ExtensionTypeError::InvalidParameterValue {
+        type_name: type_name.to_string(),
+        index,
+        value,
+        expected: "an i32",
+    })?;
 
     if let Some(range) = range {
         if range.contains(&value) {
