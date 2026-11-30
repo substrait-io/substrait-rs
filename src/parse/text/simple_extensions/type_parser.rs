@@ -746,7 +746,7 @@ fn has_question_mark<'a>(node: &(dyn SubstraitTypeParserContext<'a> + 'a)) -> bo
 #[cfg(test)]
 mod tests {
     use super::super::return_type::ReturnType;
-    use super::super::types::{ExtensionTypeError, Type};
+    use super::super::types::{ExtensionTypeError, Type, TypeParameter};
     use super::*;
 
     #[test]
@@ -977,29 +977,25 @@ mod tests {
             then_value: Box::new(IntegerParameter::Literal(10)),
             else_value: Box::new(IntegerParameter::Variable("L".into())),
         };
-        let element = TypeExpr::Simple("varchar", vec![TypeExprParam::Integer(length)], false);
-        let expected = TypeExpr::Simple("list", vec![TypeExprParam::Type(element)], false);
-        assert_eq!(parse("list<varchar<L > 10 ? 10 : L>>").unwrap(), expected);
+        let element = Type::new(TypeKind::VarChar { length }, false);
+        let expected = Type::list(element, false);
+        assert_eq!(
+            Type::parse("list<varchar<L > 10 ? 10 : L>>").unwrap(),
+            expected
+        );
     }
 
     #[test]
     fn parse_nullable_types_do_not_start_conditionals() {
         assert_eq!(
-            parse("list<any1?>").unwrap(),
-            TypeExpr::Simple(
-                "list",
-                vec![TypeExprParam::Type(TypeExpr::TypeVariable(1, true))],
-                false,
-            )
+            Type::parse("list<any1?>").unwrap(),
+            Type::list(Type::new(TypeKind::Variable { id: 1 }, true), false)
         );
         assert_eq!(
-            parse("map<string, any?>").unwrap(),
-            TypeExpr::Simple(
-                "map",
-                vec![
-                    TypeExprParam::Type(TypeExpr::Simple("string", vec![], false)),
-                    TypeExprParam::Type(TypeExpr::Simple("any", vec![], true)),
-                ],
+            Type::parse("map<string, any?>").unwrap(),
+            Type::map(
+                Type::new(TypeKind::String, false),
+                Type::new(TypeKind::Any, true),
                 false,
             )
         );
@@ -1204,13 +1200,12 @@ mod tests {
     #[test]
     fn numeric_parameters_have_explicit_integer_nodes() {
         assert_eq!(
-            parse("decimal<P, 2>").unwrap(),
-            TypeExpr::Simple(
-                "decimal",
-                vec![
-                    TypeExprParam::Integer(IntegerParameter::Variable("P".into())),
-                    TypeExprParam::Integer(IntegerParameter::Literal(2)),
-                ],
+            Type::parse("decimal<P, 2>").unwrap(),
+            Type::new(
+                TypeKind::Decimal {
+                    precision: IntegerParameter::Variable("P".into()),
+                    scale: IntegerParameter::Literal(2),
+                },
                 false
             )
         );
@@ -1225,7 +1220,7 @@ mod tests {
             "varchar<bool>",
             "varchar<bool + 1>",
         ] {
-            assert!(parse(source).is_err(), "{source}");
+            assert!(Type::parse(source).is_err(), "{source}");
         }
     }
 
@@ -1255,19 +1250,19 @@ mod tests {
             ("u!box<-9223372036854775808>", i64::MIN),
         ] {
             assert_eq!(
-                parse(source),
-                Ok(TypeExpr::UserDefined(
-                    "box",
-                    vec![TypeExprParam::Integer(IntegerParameter::Literal(expected))],
+                Type::parse(source),
+                Ok(Type::extension_with_params(
+                    "box".into(),
+                    vec![TypeParameter::Integer(IntegerParameter::Literal(expected))],
                     false
                 )),
                 "{source}"
             );
         }
         assert_eq!(
-            parse("u!box<9223372036854775808>"),
-            Err(TypeParseError::InvalidInteger(
-                "9223372036854775808".to_string()
+            Type::parse("u!box<9223372036854775808>"),
+            Err(ExtensionTypeError::ParseType(
+                TypeParseError::InvalidInteger("9223372036854775808".to_string())
             ))
         );
     }
@@ -1279,19 +1274,19 @@ mod tests {
             ("list<(i32?)>", "list<i32?>"),
             ("decimal<(10), 2>", "decimal<10, 2>"),
         ] {
-            assert_eq!(parse(source), parse(expected), "{source}");
+            assert_eq!(
+                Type::parse(source).unwrap(),
+                Type::parse(expected).unwrap(),
+                "{source}"
+            );
         }
     }
 
     #[test]
-    fn keyword_names_keep_their_spelling() {
+    fn keyword_names_are_normalized() {
         assert_eq!(
-            parse("LiSt<DeCiMaL<P, S>>").unwrap(),
-            TypeExpr::Simple(
-                "LiSt",
-                vec![TypeExprParam::Type(parse("DeCiMaL<P, S>").unwrap())],
-                false
-            ),
+            Type::parse("LiSt<DeCiMaL<P, S>>").unwrap(),
+            Type::parse("list<decimal<P, S>>").unwrap()
         );
     }
 
@@ -1299,8 +1294,8 @@ mod tests {
     fn numbered_type_variables_are_case_insensitive() {
         for (source, id, nullable) in [("any0", 0, false), ("ANY1", 1, false), ("Any9?", 9, true)] {
             assert_eq!(
-                parse(source).unwrap(),
-                TypeExpr::TypeVariable(id, nullable),
+                Type::parse(source).unwrap(),
+                Type::new(TypeKind::Variable { id }, nullable),
                 "{source}"
             );
         }
