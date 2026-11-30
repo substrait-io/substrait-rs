@@ -143,10 +143,7 @@ impl Impl {
                     }
                     result => result?,
                 };
-                type_expr
-                    .return_type
-                    .visit_references(&mut |name| ctx.linked(name));
-                match ReturnType::try_from(type_expr) {
+                let return_type = match ReturnType::try_from(type_expr) {
                     Ok(expression) => expression,
                     Err(ExtensionTypeError::InvalidAnyTypeVariable { .. })
                     | Err(ExtensionTypeError::ExpectedConcreteType { .. })
@@ -163,7 +160,11 @@ impl Impl {
                         ));
                     }
                     Err(e) => return Err(ScalarFunctionError::TypeError(e)),
-                }
+                };
+                return_type
+                    .return_type
+                    .visit_references(&mut |name| ctx.linked(name));
+                return_type
             }
             RawType::Object(_) => {
                 // Struct return types (YAML syntactic sugar) are not yet supported

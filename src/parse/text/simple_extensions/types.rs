@@ -915,10 +915,10 @@ impl Parse<TypeContext> for RawType {
     fn parse(self, ctx: &mut TypeContext) -> Result<Self::Parsed, Self::Error> {
         match self {
             RawType::String(type_string) => {
-                let parsed_type = TypeExpr::parse(&type_string)?;
+                let parsed_type = expect_concrete_type(TypeExpr::parse(&type_string)?)?;
                 let mut link = |name: &str| ctx.linked(name);
                 parsed_type.visit_references(&mut link);
-                expect_concrete_type(parsed_type)
+                Ok(parsed_type)
             }
             RawType::Object(field_map) => {
                 // Type structure in Substrait must preserve field order (see
@@ -937,10 +937,9 @@ impl Parse<TypeContext> for RawType {
                         }
                     };
 
-                    let parsed_field_type = TypeExpr::parse(&type_string)?;
+                    let field_type = expect_concrete_type(TypeExpr::parse(&type_string)?)?;
                     let mut link = |name: &str| ctx.linked(name);
-                    parsed_field_type.visit_references(&mut link);
-                    let field_type = expect_concrete_type(parsed_field_type)?;
+                    field_type.visit_references(&mut link);
 
                     if fields.insert(field_name.clone(), field_type).is_some() {
                         return Err(ExtensionTypeError::DuplicateFieldName { field_name });
@@ -971,6 +970,45 @@ pub struct Type {
 }
 
 impl Type {
+    /// Visit extension type references, including those nested in parameters.
+    pub fn visit_references(&self, on_ext: &mut impl FnMut(&str)) {
+        match &self.kind {
+            TypeKind::Extension { name, parameters } => {
+                on_ext(name);
+                for parameter in parameters {
+                    if let TypeParameter::Type(ty) = parameter {
+                        ty.visit_references(on_ext);
+                    }
+                }
+            }
+            TypeKind::List(element) => element.visit_references(on_ext),
+            TypeKind::Map { key, value } => {
+                key.visit_references(on_ext);
+                value.visit_references(on_ext);
+            }
+            TypeKind::Struct(fields) => {
+                for field in fields {
+                    field.visit_references(on_ext);
+                }
+            }
+            TypeKind::NamedStruct { fields } => {
+                for field in fields.values() {
+                    field.visit_references(on_ext);
+                }
+            }
+            TypeKind::Func {
+                parameters,
+                return_type,
+            } => {
+                for parameter in parameters {
+                    parameter.visit_references(on_ext);
+                }
+                return_type.visit_references(on_ext);
+            }
+            _ => {}
+        }
+    }
+
     /// Create a type expression with the given nullability.
     pub fn new(kind: TypeKind, nullable: bool) -> Type {
         Type { kind, nullable }
@@ -1440,13 +1478,76 @@ mod tests {
     /// Parse a string into a builtin [Type], with no unresolved
     /// extension references
     fn parse_simple(s: &str) -> Type {
-        let parsed = TypeExpr::parse(s).unwrap();
+        let parsed = parse_type(s);
 
         let mut refs = Vec::new();
         parsed.visit_references(&mut |name| refs.push(name.to_string()));
         assert!(refs.is_empty(), "{s} should not add an extension reference");
 
-        Type::try_from(parsed).unwrap()
+        parsed
+    }
+
+    #[test]
+    fn test_visit_references_builtin_case_insensitive() {
+        let cases = vec![
+            ("DECIMAL<10,2>", Vec::<String>::new()),
+            ("List<string>", Vec::<String>::new()),
+            ("u!custom<i32>", vec!["custom".to_string()]),
+            ("u!Geo<string>", vec!["Geo".to_string()]),
+        ];
+
+        for (expr, expected_refs) in cases {
+            let mut refs = Vec::new();
+            parse_type(expr).visit_references(&mut |name| refs.push(name.to_string()));
+            assert_eq!(refs, expected_refs, "unexpected references for {expr}");
+        }
+    }
+
+    #[test]
+    fn test_visit_references_function_types() {
+        let mut refs = Vec::new();
+        parse_type("func<(u!point, any1) -> u!edge?>")
+            .visit_references(&mut |name| refs.push(name.to_string()));
+        assert_eq!(refs, vec!["point".to_string(), "edge".to_string()]);
+    }
+
+    #[test]
+    fn test_visit_references_nested_parameters() {
+        for (source, expected) in [
+            (
+                "u!Box<map<u!Key, list<u!Value>>, P, 2, any1, u!Key>",
+                vec!["Box", "Key", "Value", "Key"],
+            ),
+            ("struct<u!Left, u!Right>", vec!["Left", "Right"]),
+            (
+                "func<list<u!Input> -> map<string, u!Output>>",
+                vec!["Input", "Output"],
+            ),
+        ] {
+            let mut references = Vec::new();
+            parse_type(source).visit_references(&mut |name| references.push(name.to_string()));
+            assert_eq!(references, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_visit_references_programmatically_constructed_named_struct() {
+        let ty = Type::named_struct(
+            IndexMap::from([
+                (
+                    "z".to_string(),
+                    Type::r#struct(vec![Type::extension("First".to_string(), false)], false),
+                ),
+                (
+                    "a".to_string(),
+                    Type::list(Type::extension("Second".to_string(), true), false),
+                ),
+            ]),
+            false,
+        );
+        let mut references = Vec::new();
+        ty.visit_references(&mut |name| references.push(name.to_string()));
+        assert_eq!(references, vec!["First", "Second"]);
     }
 
     #[test]

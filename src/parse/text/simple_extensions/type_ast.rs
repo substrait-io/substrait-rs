@@ -50,40 +50,6 @@ impl<'a> TypeExpr<'a> {
     pub fn parse(type_str: &'a str) -> Result<Self, TypeParseError> {
         super::type_parser::parse(type_str)
     }
-
-    /// Visit all extension type references contained in a parsed type, calling `on_ext`
-    /// for each encountered extension name (including named extension forms).
-    pub fn visit_references<F>(&self, on_ext: &mut F)
-    where
-        F: FnMut(&str),
-    {
-        match self {
-            TypeExpr::UserDefined(name, params, _) => {
-                on_ext(name);
-                for p in params {
-                    if let TypeExprParam::Type(t) = p {
-                        t.visit_references(on_ext);
-                    }
-                }
-            }
-            TypeExpr::Simple(_name, params, _) => {
-                for p in params {
-                    if let TypeExprParam::Type(t) = p {
-                        t.visit_references(on_ext);
-                    }
-                }
-            }
-            TypeExpr::TypeVariable(..) => {}
-            TypeExpr::Func(parameters, return_type, _) => {
-                for parameter in parameters {
-                    if let TypeExprParam::Type(t) = parameter {
-                        t.visit_references(on_ext);
-                    }
-                }
-                return_type.visit_references(on_ext);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -164,22 +130,6 @@ mod tests {
         ];
         for (expr, expected) in cases {
             assert_eq!(parse(expr), expected, "unexpected parse for {expr}");
-        }
-    }
-
-    #[test]
-    fn test_visit_references_builtin_case_insensitive() {
-        let cases = vec![
-            ("DECIMAL<10,2>", Vec::<String>::new()),
-            ("List<string>", Vec::<String>::new()),
-            ("u!custom<i32>", vec!["custom".to_string()]),
-            ("u!Geo<string>", vec!["Geo".to_string()]),
-        ];
-
-        for (expr, expected_refs) in cases {
-            let mut refs = Vec::new();
-            parse(expr).visit_references(&mut |name| refs.push(name.to_string()));
-            assert_eq!(refs, expected_refs, "unexpected references for {expr}");
         }
     }
 
@@ -294,14 +244,6 @@ mod tests {
                 "{input}"
             );
         }
-    }
-
-    #[test]
-    fn test_visit_references_function_types() {
-        let mut refs = Vec::new();
-        parse("func<(u!point, any1) -> u!edge?>")
-            .visit_references(&mut |name| refs.push(name.to_string()));
-        assert_eq!(refs, vec!["point".to_string(), "edge".to_string()]);
     }
 
     #[test]
