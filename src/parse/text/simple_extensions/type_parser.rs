@@ -1172,7 +1172,7 @@ mod tests {
             "varchar<P * i32>",
             "varchar<i32 / P>",
         ] {
-            assert!(parse(source).is_err(), "{source}");
+            assert!(Type::parse(source).is_err(), "{source}");
         }
     }
 
@@ -1309,9 +1309,9 @@ mod tests {
             "decimal<P >= 1 ? P : 1, 0>",
         ] {
             assert_eq!(
-                parse(source),
-                Err(TypeParseError::UnsupportedNumericExpression(
-                    source.to_string()
+                Type::parse(source),
+                Err(ExtensionTypeError::ParseType(
+                    TypeParseError::UnsupportedNumericExpression(source.to_string())
                 )),
             );
         }
@@ -1321,21 +1321,31 @@ mod tests {
     fn grammar_features_without_an_ast_form_are_rejected() {
         for source in ["nstruct<a: i32>", "ext.u!point"] {
             assert!(
-                matches!(parse(source), Err(TypeParseError::UnsupportedSyntax { .. })),
+                matches!(
+                    Type::parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::UnsupportedSyntax { .. }
+                    ))
+                ),
                 "{source}"
             );
         }
         assert_eq!(
-            parse("10"),
-            Err(TypeParseError::ExpectedType("10".to_string()))
+            Type::parse("10"),
+            Err(ExtensionTypeError::ParseType(TypeParseError::ExpectedType(
+                "10".to_string()
+            )))
         );
     }
 
     #[test]
     fn syntax_errors_report_the_offending_byte() {
         assert!(matches!(
-            parse("list<i32)"),
-            Err(TypeParseError::Syntax { column: 8, .. })
+            Type::parse("list<i32)"),
+            Err(ExtensionTypeError::ParseType(TypeParseError::Syntax {
+                column: 8,
+                ..
+            }))
         ));
     }
 }
