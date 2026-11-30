@@ -745,6 +745,8 @@ fn has_question_mark<'a>(node: &(dyn SubstraitTypeParserContext<'a> + 'a)) -> bo
 
 #[cfg(test)]
 mod tests {
+    use super::super::return_type::ReturnType;
+    use super::super::types::ExtensionTypeError;
     use super::*;
 
     #[test]
@@ -759,8 +761,10 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    parse_return_type(source),
-                    Err(TypeParseError::UnsupportedNumericExpression(_))
+                    ReturnType::parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::UnsupportedNumericExpression(_)
+                    ))
                 ),
                 "{source}"
             );
@@ -774,19 +778,17 @@ mod tests {
             "list<(1 > 0 ? i32 : i64)>",
             "list<IF 1 > 0 THEN i32 ELSE i64>",
         ] {
-            let error = parse_return_type(source)
-                .err()
-                .expect("conditional is unsupported");
+            let error = ReturnType::parse(source).expect_err("conditional is unsupported");
             assert_eq!(
                 error,
-                TypeParseError::UnsupportedSyntax {
+                ExtensionTypeError::ParseType(TypeParseError::UnsupportedSyntax {
                     construct: "conditional",
                     type_string: source.to_string(),
-                }
+                })
             );
             assert_eq!(
                 error.to_string(),
-                format!("conditional types are not supported yet: {source}")
+                format!("Error parsing type: conditional types are not supported yet: {source}")
             );
         }
     }
@@ -802,8 +804,10 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    parse_return_type(source),
-                    Err(TypeParseError::ExpectedInteger(_))
+                    ReturnType::parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::ExpectedInteger(_)
+                    ))
                 ),
                 "{source}"
             );
@@ -825,8 +829,10 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    parse_return_type(source),
-                    Err(TypeParseError::UnsupportedNumericExpression(_))
+                    ReturnType::parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::UnsupportedNumericExpression(_)
+                    ))
                 ),
                 "{source}"
             );
@@ -838,8 +844,10 @@ mod tests {
         for source in ["varchar<P?>", "P = point? + 1\nvarchar<P>"] {
             assert!(
                 matches!(
-                    parse_return_type(source),
-                    Err(TypeParseError::ExpectedInteger(_))
+                    ReturnType::parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::ExpectedInteger(_)
+                    ))
                 ),
                 "{source}"
             );
@@ -1010,7 +1018,7 @@ mod tests {
             "P = 1\nQ\ni32",
             "P = i32\ndecimal<P, 0>",
         ] {
-            assert!(parse_return_type(source).is_err(), "{source}");
+            assert!(ReturnType::parse(source).is_err(), "{source}");
         }
     }
 
