@@ -54,42 +54,43 @@ impl<'a> TypeExpr<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::types::{ExtensionTypeError, Type};
+    use super::super::types::{ExtensionTypeError, Type, TypeKind};
     use super::*;
 
     fn parse(expr: &str) -> TypeExpr<'_> {
         TypeExpr::parse(expr).expect("parse succeeds")
     }
 
+    fn parse_type(expr: &str) -> Type {
+        Type::parse(expr).expect("parse succeeds")
+    }
+
     #[test]
     fn test_simple_types() {
         let cases = vec![
-            ("i32", TypeExpr::Simple("i32", vec![], false)),
-            ("i32?", TypeExpr::Simple("i32", vec![], true)),
-            ("date", TypeExpr::Simple("date", vec![], false)),
-            (
-                "interval_year?",
-                TypeExpr::Simple("interval_year", vec![], true),
-            ),
-            ("uuid", TypeExpr::Simple("uuid", vec![], false)),
-            ("any", TypeExpr::Simple("any", vec![], false)),
+            ("i32", Type::new(TypeKind::I32, false)),
+            ("i32?", Type::new(TypeKind::I32, true)),
+            ("date", Type::new(TypeKind::Date, false)),
+            ("interval_year?", Type::new(TypeKind::IntervalYear, true)),
+            ("uuid", Type::new(TypeKind::Uuid, false)),
+            ("any", Type::new(TypeKind::Any, false)),
         ];
 
         for (expr, expected) in cases {
-            assert_eq!(parse(expr), expected, "unexpected parse for {expr}");
+            assert_eq!(parse_type(expr), expected, "unexpected parse for {expr}");
         }
     }
 
     #[test]
     fn test_type_variables() {
         let cases = vec![
-            ("any1", TypeExpr::TypeVariable(1, false)),
-            ("any2?", TypeExpr::TypeVariable(2, true)),
+            ("any1", Type::new(TypeKind::Variable { id: 1 }, false)),
+            ("any2?", Type::new(TypeKind::Variable { id: 2 }, true)),
         ];
 
         for (expr, expected) in cases {
             assert_eq!(
-                parse(expr),
+                parse_type(expr),
                 expected,
                 "unexpected variable parse for {expr}"
             );
