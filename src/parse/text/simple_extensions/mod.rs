@@ -36,6 +36,7 @@ pub use scalar_functions::{
     Impl as ScalarFunctionImpl, NullabilityHandling, Options, ScalarFunction, VariadicBehavior,
 };
 pub use type_ast::TypeExpr;
+pub use type_parser::TypeParseError;
 pub use types::{
     BinaryOp, CustomType, ExtensionTypeError, IntegerParameter, NumericFunction, Type, TypeKind,
     TypeParameter,

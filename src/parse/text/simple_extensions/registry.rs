@@ -575,7 +575,7 @@ scalar_functions:
 
     #[test]
     fn invalid_return_parameter_is_reported_even_with_a_valid_overload() {
-        use super::super::type_ast::TypeParseError;
+        use super::super::type_parser::TypeParseError;
 
         for return_type in ["varchar<i32>", "list<1>"] {
             let yaml = format!(
@@ -659,7 +659,7 @@ scalar_functions:
 
     #[test]
     fn integer_parameter_requires_an_argument_name() {
-        use super::super::type_ast::TypeParseError;
+        use super::super::type_parser::TypeParseError;
         use super::super::{IntegerParameter, ReturnType, Type, TypeKind};
 
         let raw = extension_with_custom_type_reference(
@@ -704,7 +704,7 @@ scalar_functions:
 
     #[test]
     fn incorrect_numeric_call_argument_counts_are_reported() {
-        use super::super::type_ast::TypeParseError;
+        use super::super::type_parser::TypeParseError;
 
         let raw = extension_with_custom_type_reference(
             "extension:example.com:invalid_call",
@@ -726,7 +726,7 @@ scalar_functions:
 
     #[test]
     fn malformed_addition_returns_are_reported() {
-        use super::super::type_ast::TypeParseError;
+        use super::super::type_parser::TypeParseError;
 
         let raw = extension_with_custom_type_reference(
             "extension:example.com:malformed",

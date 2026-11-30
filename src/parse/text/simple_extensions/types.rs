@@ -9,8 +9,8 @@ use super::argument::{
 use super::boolean_expr::BooleanExpr;
 use super::extensions::TypeContext;
 use super::type_ast::TypeExprParam;
+use super::type_parser::TypeParseError;
 use crate::parse::Parse;
-use crate::parse::text::simple_extensions::type_ast::TypeParseError;
 use crate::text::simple_extensions::{
     EnumOptions as RawEnumOptions, SimpleExtensionsTypesItem, Type as RawType, TypeParamDefs,
     TypeParamDefsItem, TypeParamDefsItemType,

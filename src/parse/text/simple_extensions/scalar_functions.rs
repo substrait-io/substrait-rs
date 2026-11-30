@@ -13,7 +13,7 @@ use crate::text::simple_extensions::{
 use super::argument::{ArgumentsItem, ArgumentsItemError};
 use super::extensions::TypeContext;
 use super::return_type::ReturnType;
-use super::type_ast::TypeParseError;
+use super::type_parser::TypeParseError;
 use super::type_parser::parse_return_type;
 use super::types::ExtensionTypeError;
 use crate::parse::Parse;

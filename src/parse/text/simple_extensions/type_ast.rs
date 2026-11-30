@@ -9,6 +9,7 @@
 //! Parsing uses the parser generated from the official Substrait type grammar,
 //! published as the [`substrait_antlr`] crate.
 
+use super::type_parser::TypeParseError;
 use super::types::IntegerParameter;
 
 /// A parsed type expression from a type string, with lifetime tied to the original string.
@@ -42,37 +43,6 @@ pub enum TypeExprParam<'a> {
     Type(TypeExpr<'a>),
     /// An integer literal, named numeric parameter, or unevaluated expression.
     Integer(IntegerParameter),
-}
-
-#[derive(Debug, PartialEq, thiserror::Error)]
-pub enum TypeParseError {
-    #[error("Type variation syntax is not supported: {0}")]
-    UnsupportedVariation(String),
-    #[error("numeric expressions are not supported yet: {0}")]
-    UnsupportedNumericExpression(String),
-    #[error("{construct} types are not supported yet: {type_string}")]
-    UnsupportedSyntax {
-        construct: &'static str,
-        type_string: String,
-    },
-    #[error("expected a type, found numeric expression {0}")]
-    ExpectedType(String),
-    #[error("expected an integer expression: {0}")]
-    ExpectedInteger(String),
-    #[error("expected a boolean expression: {0}")]
-    ExpectedBoolean(String),
-    #[error("expected a function argument name: {0}")]
-    ExpectedArgumentName(String),
-    #[error("{function} expects {expected} arguments, got {actual}")]
-    InvalidArgumentCount {
-        function: String,
-        expected: usize,
-        actual: usize,
-    },
-    #[error("integer literal does not fit in an i64: {0}")]
-    InvalidInteger(String),
-    #[error("syntax error at column {column}: {message}")]
-    Syntax { column: usize, message: String },
 }
 
 impl<'a> TypeExpr<'a> {

@@ -29,8 +29,60 @@ use substrait_antlr::substrait_type::{SubstraitTypeLexer, SubstraitTypeParser};
 
 use super::boolean_expr::{BooleanExpr, ComparisonOp};
 use super::return_type::{Assignment, AssignmentValue, ReturnTypeExpr};
-use super::type_ast::{TypeExpr, TypeExprParam, TypeParseError};
+use super::type_ast::{TypeExpr, TypeExprParam};
 use super::types::{BinaryOp, CustomType, IntegerParameter, NumericFunction, TypeKind};
+
+/// Syntax and expression-kind errors reported by the type parser.
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub enum TypeParseError {
+    /// Type variation syntax is not supported.
+    #[error("Type variation syntax is not supported: {0}")]
+    UnsupportedVariation(String),
+    /// The expression uses a derivation not yet supported.
+    #[error("numeric expressions are not supported yet: {0}")]
+    UnsupportedNumericExpression(String),
+    /// The grammar accepts this construct, but the type model does not support it.
+    #[error("{construct} types are not supported yet: {type_string}")]
+    UnsupportedSyntax {
+        /// The unsupported construct.
+        construct: &'static str,
+        /// The original type declaration.
+        type_string: String,
+    },
+    /// An integer expression appeared in a type position.
+    #[error("expected a type, found numeric expression {0}")]
+    ExpectedType(String),
+    /// A non-integer expression appeared in an integer position.
+    #[error("expected an integer expression: {0}")]
+    ExpectedInteger(String),
+    /// A non-boolean expression appeared in a condition.
+    #[error("expected a boolean expression: {0}")]
+    ExpectedBoolean(String),
+    /// A value lookup requires a bare function argument name.
+    #[error("expected a function argument name: {0}")]
+    ExpectedArgumentName(String),
+    /// A numeric function received the wrong number of arguments.
+    #[error("{function} expects {expected} arguments, got {actual}")]
+    InvalidArgumentCount {
+        /// The called function.
+        function: String,
+        /// The required argument count.
+        expected: usize,
+        /// The supplied argument count.
+        actual: usize,
+    },
+    /// An integer literal exceeds the supported range.
+    #[error("integer literal does not fit in an i64: {0}")]
+    InvalidInteger(String),
+    /// The input does not match the grammar.
+    #[error("syntax error at column {column}: {message}")]
+    Syntax {
+        /// The column reported by the lexer or parser.
+        column: usize,
+        /// The lexer or parser diagnostic.
+        message: String,
+    },
+}
 
 /// Parse one complete type, rejecting any tokens left after it.
 /// For example, `list<i32>` succeeds, but `list<i32> i64` does not.
