@@ -90,7 +90,8 @@ impl Registry {
 mod tests {
     use super::{ExtensionFile, Registry};
     use crate::parse::text::simple_extensions::{
-        SimpleExtensionsError, scalar_functions::ScalarFunctionError, types::ExtensionTypeError,
+        SimpleExtensionsError, argument::ArgumentsItemError, scalar_functions::ScalarFunctionError,
+        types::ExtensionTypeError,
     };
     use crate::text::simple_extensions::{SimpleExtensions, SimpleExtensionsTypesItem};
     use crate::urn::Urn;
@@ -570,6 +571,52 @@ scalar_functions:
         assert!(matches!(
             ExtensionFile::create(raw),
             Err(SimpleExtensionsError::UnresolvedTypeReference { type_name }) if type_name == "missing"
+        ));
+    }
+
+    #[test]
+    fn test_missing_argument_type_reference() {
+        for argument in [
+            "value: u!missing",
+            "value: list<u!missing>",
+            "value: {field: u!missing}",
+            "type: u!missing",
+        ] {
+            let yaml = format!(
+                r#"urn: extension:example.com:missing_argument
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - {argument}
+        return: i32
+"#
+            );
+            assert!(
+                matches!(
+                    ExtensionFile::read_from_str(&yaml),
+                    Err(SimpleExtensionsError::UnresolvedTypeReference { type_name }) if type_name == "missing"
+                ),
+                "{argument}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_argument_type_is_reported() {
+        let yaml = r#"urn: extension:example.com:invalid_argument
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: varchr<L1>
+        return: i32
+"#;
+        assert!(matches!(
+            ExtensionFile::read_from_str(yaml),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::ArgumentError(ArgumentsItemError::InvalidType(_))
+            ))
         ));
     }
 

@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 
 use crate::text::simple_extensions::{
-    NullabilityHandling as RawNullabilityHandling, Options as RawOptions,
-    ScalarFunction as RawScalarFunction, ScalarFunctionImplsItem as RawImpl, Type as RawType,
-    VariadicBehavior as RawVariadicBehavior, VariadicBehaviorParameterConsistency,
+    ArgumentsItem as RawArgumentsItem, NullabilityHandling as RawNullabilityHandling,
+    Options as RawOptions, ScalarFunction as RawScalarFunction, ScalarFunctionImplsItem as RawImpl,
+    Type as RawType, VariadicBehavior as RawVariadicBehavior, VariadicBehaviorParameterConsistency,
 };
 
 use super::argument::{ArgumentsItem, ArgumentsItemError};
@@ -179,7 +179,7 @@ impl Impl {
         let args = match raw.args {
             Some(a) => {
                 a.0.into_iter()
-                    .map(|raw_arg| raw_arg.parse(ctx))
+                    .map(|raw_arg| parse_argument(raw_arg, ctx))
                     .collect::<Result<Vec<_>, _>>()?
             }
             None => Vec::new(),
@@ -202,6 +202,21 @@ impl Impl {
                 .unwrap_or_default(),
         })
     }
+}
+
+/// Parse a function argument and record the extension types its type references.
+fn parse_argument(
+    raw: RawArgumentsItem,
+    ctx: &mut TypeContext,
+) -> Result<ArgumentsItem, ScalarFunctionError> {
+    let argument = raw.parse(ctx)?;
+    let argument_type = match &argument {
+        ArgumentsItem::ValueArgument(value) => value.value(),
+        ArgumentsItem::TypeArgument(type_argument) => type_argument.type_(),
+        ArgumentsItem::EnumArgument(_) => return Ok(argument),
+    };
+    argument_type.visit_references(&mut |name| ctx.linked(name));
+    Ok(argument)
 }
 
 /// Validated variadic behavior with min/max constraints
