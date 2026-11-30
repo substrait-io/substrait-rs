@@ -23,7 +23,6 @@ mod file;
 mod registry;
 mod return_type;
 mod scalar_functions;
-mod type_ast;
 mod type_parser;
 mod types;
 
@@ -35,7 +34,6 @@ pub use return_type::{Assignment, AssignmentValue, ReturnType};
 pub use scalar_functions::{
     Impl as ScalarFunctionImpl, NullabilityHandling, Options, ScalarFunction, VariadicBehavior,
 };
-pub use type_ast::TypeExpr;
 pub use type_parser::TypeParseError;
 pub use types::{
     BinaryOp, CustomType, ExtensionTypeError, IntegerParameter, NumericFunction, Type, TypeKind,
