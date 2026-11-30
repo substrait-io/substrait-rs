@@ -915,7 +915,7 @@ impl Parse<TypeContext> for RawType {
     fn parse(self, ctx: &mut TypeContext) -> Result<Self::Parsed, Self::Error> {
         match self {
             RawType::String(type_string) => {
-                let parsed_type = expect_concrete_type(TypeExpr::parse(&type_string)?)?;
+                let parsed_type = expect_concrete_type(Type::parse(&type_string)?)?;
                 let mut link = |name: &str| ctx.linked(name);
                 parsed_type.visit_references(&mut link);
                 Ok(parsed_type)
@@ -937,7 +937,7 @@ impl Parse<TypeContext> for RawType {
                         }
                     };
 
-                    let field_type = expect_concrete_type(TypeExpr::parse(&type_string)?)?;
+                    let field_type = expect_concrete_type(Type::parse(&type_string)?)?;
                     let mut link = |name: &str| ctx.linked(name);
                     field_type.visit_references(&mut link);
 
@@ -970,6 +970,11 @@ pub struct Type {
 }
 
 impl Type {
+    /// Parse a type declaration, retaining variables and derivations without evaluation.
+    pub fn parse(source: &str) -> Result<Self, ExtensionTypeError> {
+        Self::try_from(TypeExpr::parse(source)?)
+    }
+
     /// Visit extension type references, including those nested in parameters.
     pub fn visit_references(&self, on_ext: &mut impl FnMut(&str)) {
         match &self.kind {
@@ -1225,24 +1230,20 @@ fn expect_param_len(
     Ok(())
 }
 
-/// Parse a concrete type with all parameters fully defined, without type variables
-/// or named numeric parameters.
-fn expect_concrete_type(expression: TypeExpr<'_>) -> Result<Type, ExtensionTypeError> {
-    match expression {
-        TypeExpr::TypeVariable(id, nullability) => {
-            Err(ExtensionTypeError::InvalidAnyTypeVariable { id, nullability })
-        }
-        expression => {
-            let parsed = Type::try_from(expression)?;
-            if parsed.is_concrete() {
-                Ok(parsed)
-            } else {
-                Err(ExtensionTypeError::ExpectedConcreteType {
-                    type_string: parsed.to_string(),
-                })
-            }
-        }
+/// Require a concrete type for extension structures.
+fn expect_concrete_type(parsed: Type) -> Result<Type, ExtensionTypeError> {
+    if let TypeKind::Variable { id } = parsed.kind {
+        return Err(ExtensionTypeError::InvalidAnyTypeVariable {
+            id,
+            nullability: parsed.nullable,
+        });
     }
+    if !parsed.is_concrete() {
+        return Err(ExtensionTypeError::ExpectedConcreteType {
+            type_string: parsed.to_string(),
+        });
+    }
+    Ok(parsed)
 }
 
 /// Helper function - expect a type parameter, and return the [Type] if it is a [TypeExpr]
@@ -1713,7 +1714,7 @@ mod tests {
 
     #[test]
     fn test_numeric_expressions_are_not_concrete_structure_fields() {
-        let expression = TypeExpr::parse("varchar<L + 1>").unwrap();
+        let expression = Type::parse("varchar<L + 1>").unwrap();
         assert!(matches!(
             expect_concrete_type(expression),
             Err(ExtensionTypeError::ExpectedConcreteType { .. })
