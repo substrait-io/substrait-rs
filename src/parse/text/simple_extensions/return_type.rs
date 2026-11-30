@@ -4,7 +4,6 @@
 
 use std::fmt;
 
-use super::type_ast::TypeExpr;
 use super::types::{ExtensionTypeError, IntegerParameter, Type};
 
 /// A return declaration, with any ordered assignments and its final type.
@@ -44,17 +43,12 @@ impl fmt::Display for AssignmentValue {
     }
 }
 
-pub(super) struct ReturnTypeExpr<'a> {
-    pub assignments: Vec<Assignment>,
-    pub return_type: TypeExpr<'a>,
-}
-
 impl ReturnType {
     /// Parse a plain type or ordered integer assignments followed by a final type.
     ///
     /// Assignment names are retained without binding or evaluation.
     pub fn parse(source: &str) -> Result<Self, ExtensionTypeError> {
-        Self::try_from(super::type_parser::parse_return_type(source)?)
+        super::type_parser::parse_return_type(source)
     }
 }
 
@@ -64,17 +58,6 @@ impl From<Type> for ReturnType {
             assignments: Vec::new(),
             return_type,
         }
-    }
-}
-
-impl TryFrom<ReturnTypeExpr<'_>> for ReturnType {
-    type Error = ExtensionTypeError;
-
-    fn try_from(value: ReturnTypeExpr<'_>) -> Result<Self, Self::Error> {
-        Ok(Self {
-            assignments: value.assignments,
-            return_type: Type::try_from(value.return_type)?,
-        })
     }
 }
 

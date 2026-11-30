@@ -476,7 +476,7 @@ impl fmt::Display for TypeParameter {
 }
 
 /// Parse a primitive (no type parameters) builtin type name
-fn primitive_builtin(lower_name: &str) -> Option<TypeKind> {
+pub(super) fn primitive_builtin(lower_name: &str) -> Option<TypeKind> {
     match lower_name {
         "bool" | "boolean" => Some(TypeKind::Boolean),
         "i8" => Some(TypeKind::I8),
@@ -972,7 +972,7 @@ pub struct Type {
 impl Type {
     /// Parse a type declaration, retaining variables and derivations without evaluation.
     pub fn parse(source: &str) -> Result<Self, ExtensionTypeError> {
-        Self::try_from(TypeExpr::parse(source)?)
+        super::type_parser::parse(source)
     }
 
     /// Visit extension type references, including those nested in parameters.

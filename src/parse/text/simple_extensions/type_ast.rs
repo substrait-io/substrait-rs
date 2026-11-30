@@ -9,7 +9,6 @@
 //! Parsing uses the parser generated from the official Substrait type grammar,
 //! published as the [`substrait_antlr`] crate.
 
-use super::type_parser::TypeParseError;
 use super::types::IntegerParameter;
 
 /// A parsed type expression from a type string, with lifetime tied to the original string.
@@ -43,11 +42,4 @@ pub enum TypeExprParam<'a> {
     Type(TypeExpr<'a>),
     /// An integer literal, named numeric parameter, or unevaluated expression.
     Integer(IntegerParameter),
-}
-
-impl<'a> TypeExpr<'a> {
-    /// Parse a type string into a [`TypeExpr`].
-    pub fn parse(type_str: &'a str) -> Result<Self, TypeParseError> {
-        super::type_parser::parse(type_str)
-    }
 }
