@@ -54,7 +54,7 @@ impl<'a> TypeExpr<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::types::{ExtensionTypeError, Type, TypeKind};
+    use super::super::types::{ExtensionTypeError, Type, TypeKind, TypeParameter};
     use super::*;
 
     fn parse(expr: &str) -> TypeExpr<'_> {
@@ -102,15 +102,15 @@ mod tests {
         let cases = [
             (
                 "u!geo?<i32?, u!point<i32, i32>>",
-                TypeExpr::UserDefined(
-                    "geo",
+                Type::extension_with_params(
+                    "geo".into(),
                     vec![
-                        TypeExprParam::Type(TypeExpr::Simple("i32", vec![], true)),
-                        TypeExprParam::Type(TypeExpr::UserDefined(
-                            "point",
+                        TypeParameter::Type(Type::new(TypeKind::I32, true)),
+                        TypeParameter::Type(Type::extension_with_params(
+                            "point".into(),
                             vec![
-                                TypeExprParam::Type(TypeExpr::Simple("i32", vec![], false)),
-                                TypeExprParam::Type(TypeExpr::Simple("i32", vec![], false)),
+                                TypeParameter::Type(Type::new(TypeKind::I32, false)),
+                                TypeParameter::Type(Type::new(TypeKind::I32, false)),
                             ],
                             false,
                         )),
@@ -120,18 +120,15 @@ mod tests {
             ),
             (
                 "Map?<i32, string>",
-                TypeExpr::Simple(
-                    "Map",
-                    vec![
-                        TypeExprParam::Type(TypeExpr::Simple("i32", vec![], false)),
-                        TypeExprParam::Type(TypeExpr::Simple("string", vec![], false)),
-                    ],
+                Type::map(
+                    Type::new(TypeKind::I32, false),
+                    Type::new(TypeKind::String, false),
                     true,
                 ),
             ),
         ];
         for (expr, expected) in cases {
-            assert_eq!(parse(expr), expected, "unexpected parse for {expr}");
+            assert_eq!(parse_type(expr), expected, "unexpected parse for {expr}");
         }
     }
 
@@ -254,15 +251,8 @@ mod tests {
     #[test]
     fn test_whitespace_between_tokens() {
         assert_eq!(
-            parse(" Map ? < string , List < i32 > > "),
-            TypeExpr::Simple(
-                "Map",
-                vec![
-                    TypeExprParam::Type(parse("string")),
-                    TypeExprParam::Type(parse("List<i32>"))
-                ],
-                true,
-            )
+            parse_type(" Map ? < string , List < i32 > > "),
+            Type::map(parse_type("string"), parse_type("List<i32>"), true)
         );
     }
 
