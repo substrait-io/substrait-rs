@@ -819,6 +819,49 @@ scalar_functions:
     }
 
     #[test]
+    fn unsupported_derivations_do_not_discard_supported_functions() {
+        for return_type in [
+            "1 > 0 ? i32 : i64",
+            "(1 > 0 ? i32 : i64)",
+            "T = i32\nlist<T>",
+            "T = 1 > 0 ? i32 : i64\nlist<T>",
+            "T = 1 > 0 ? (1 > 0 ? i32 : i64) : i64\nlist<T>",
+            "T = IF 1 > 0 THEN i32 ELSE i64\nlist<T>",
+            "T = IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64\nlist<T>",
+            "1 > 0 ? (1 > 0 ? i32 : i64) : i64",
+            "1 > 0 ? i32 : (1 > 0 ? i32 : i64)",
+            "IF 1 > 0 THEN i32 ELSE i64",
+            "IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64",
+            "is_wide = P > 18\ndecimal<18, 0>",
+        ] {
+            let mut raw = extension_with_custom_type_reference(
+                "extension:example.com:unsupported",
+                "unsupported",
+                return_type,
+                vec![],
+            );
+            let mut supported = raw.scalar_functions[0].clone();
+            supported.name = "supported".into();
+            supported.impls[0].return_ = crate::text::simple_extensions::ReturnValue(
+                crate::text::simple_extensions::Type::String("i32".into()),
+            );
+            raw.scalar_functions.push(supported);
+
+            let file = ExtensionFile::create(raw).unwrap();
+            assert!(
+                file.extension()
+                    .get_scalar_function("unsupported")
+                    .is_none(),
+                "{return_type}"
+            );
+            assert!(
+                file.extension().get_scalar_function("supported").is_some(),
+                "{return_type}"
+            );
+        }
+    }
+
+    #[test]
     fn test_multiline_return_is_retained() {
         use super::super::{
             Assignment, AssignmentValue, IntegerParameter, NumericFunction, ReturnType, Type,
@@ -862,6 +905,57 @@ scalar_functions:
                 false,
             )
         );
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn test_core_scalar_declarations_parse_without_skipping() {
+        use super::super::{ReturnType, Type, TypeExpr};
+        use crate::text::simple_extensions::{ArgumentsItem, Type as RawType};
+        use std::collections::HashMap;
+
+        for (urn, raw) in crate::extensions::EXTENSIONS.iter() {
+            let file = ExtensionFile::create(raw.clone()).unwrap();
+            let mut expected_counts = HashMap::new();
+            for function in &raw.scalar_functions {
+                *expected_counts.entry(&function.name).or_insert(0) += function.impls.len();
+                for implementation in &function.impls {
+                    let RawType::String(source) = &implementation.return_.0 else {
+                        panic!("unsupported object return in {urn}/{}", function.name);
+                    };
+                    ReturnType::parse(source)
+                        .unwrap_or_else(|error| panic!("{urn}/{} return: {error}", function.name));
+                    for argument in implementation.args.iter().flat_map(|args| &args.0) {
+                        let source = match argument {
+                            ArgumentsItem::ValueArg(argument) => {
+                                let RawType::String(source) = &argument.value else {
+                                    panic!(
+                                        "unsupported object argument in {urn}/{}",
+                                        function.name
+                                    );
+                                };
+                                source
+                            }
+                            ArgumentsItem::TypeArg(argument) => &argument.type_,
+                            ArgumentsItem::EnumerationArg(_) => continue,
+                        };
+                        let expression = TypeExpr::parse(source).unwrap();
+                        Type::try_from(expression).unwrap_or_else(|error| {
+                            panic!("{urn}/{} argument: {error}", function.name)
+                        });
+                    }
+                }
+            }
+            assert_eq!(
+                file.extension().scalar_functions().count(),
+                expected_counts.len(),
+                "{urn}"
+            );
+            for (name, expected) in expected_counts {
+                let function = file.extension().get_scalar_function(name).unwrap();
+                assert_eq!(function.impls.len(), expected, "{urn}/{name}");
+            }
+        }
     }
 
     #[cfg(feature = "extensions")]

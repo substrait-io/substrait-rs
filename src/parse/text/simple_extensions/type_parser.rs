@@ -5,8 +5,9 @@
 //! into a [`TypeExpr`]. [`TreeConverter`] has one method per grammar rule,
 //! each documented with the rule it converts.
 //!
-//! Arithmetic in numeric parameters is retained without evaluation. Other
-//! derivations return [`TypeParseError::UnsupportedNumericExpression`]. Built-in names, parameter
+//! Integer arithmetic and integer-valued ternaries with greater-than conditions
+//! are retained without evaluation. Other derivations return
+//! [`TypeParseError::UnsupportedNumericExpression`]. Built-in names, parameter
 //! counts and literal ranges are validated later, when converting to
 //! [`Type`](super::types::Type).
 
@@ -26,6 +27,7 @@ use antlr4rust::{InputStream, TidExt};
 use substrait_antlr::substrait_type::substraittypeparser::{self as tokens, *};
 use substrait_antlr::substrait_type::{SubstraitTypeLexer, SubstraitTypeParser};
 
+use super::boolean_expr::{BooleanExpr, ComparisonOp};
 use super::return_type::{Assignment, AssignmentValue, ReturnTypeExpr};
 use super::type_ast::{TypeExpr, TypeExprParam, TypeParseError};
 use super::types::{BinaryOp, CustomType, IntegerParameter, NumericFunction, TypeKind};
@@ -160,6 +162,20 @@ impl<'a> TreeConverter<'a> {
     /// Convert an `expr` that must be a type, such as a top-level type or a
     /// function's return type. `10` is rejected here.
     fn expr_as_type(&self, expr: &ExprContextAll<'a>) -> Result<TypeExpr<'a>, TypeParseError> {
+        match expr {
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                return self
+                    .expr_as_type(&grouped.expr().expect("parentheses contain an expression"));
+            }
+            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_)
+                if self.is_type_expression(expr)? =>
+            {
+                return Err(TypeParseError::UnsupportedNumericExpression(
+                    self.source.to_string(),
+                ));
+            }
+            _ => {}
+        }
         match self.expr(expr)? {
             TypeExprParam::Type(type_expr) => Ok(type_expr),
             TypeExprParam::Integer(value) => Err(TypeParseError::ExpectedType(value.to_string())),
@@ -193,15 +209,60 @@ impl<'a> TreeConverter<'a> {
                     .expr()
                     .expect("#ParenExpression wraps an expr"),
             ),
+            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_)
+                if self.is_type_expression(expr)? =>
+            {
+                Err(TypeParseError::UnsupportedSyntax {
+                    construct: "conditional",
+                    type_string: self.source.to_string(),
+                })
+            }
             ExprContextAll::AddSubContext(_)
             | ExprContextAll::MulDivContext(_)
-            | ExprContextAll::FunctionCallContext(_) => {
+            | ExprContextAll::FunctionCallContext(_)
+            | ExprContextAll::ComparisonContext(_)
+            | ExprContextAll::TernaryContext(_) => {
                 self.integer_expr(expr).map(TypeExprParam::Integer)
             }
             _ => Err(TypeParseError::UnsupportedNumericExpression(
                 self.source.to_string(),
             )),
         }
+    }
+
+    fn is_type_expression(&self, expr: &ExprContextAll<'a>) -> Result<bool, TypeParseError> {
+        match expr {
+            ExprContextAll::TypeLiteralContext(_) => Ok(true),
+            ExprContextAll::ParameterNameContext(name) => Ok(name.QMark().is_some()),
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                self.is_type_expression(&grouped.expr().expect("parentheses contain an expression"))
+            }
+            ExprContextAll::TernaryContext(conditional) => self.is_type_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
+            ExprContextAll::IfExprContext(conditional) => self.is_type_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
+            _ => Ok(false),
+        }
+    }
+
+    fn is_type_conditional(
+        &self,
+        condition: &Option<Rc<ExprContextAll<'a>>>,
+        then_expr: &Option<Rc<ExprContextAll<'a>>>,
+        else_expr: &Option<Rc<ExprContextAll<'a>>>,
+    ) -> Result<bool, TypeParseError> {
+        self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?;
+        let then_is_type =
+            self.is_type_expression(then_expr.as_ref().expect("conditional has a true branch"))?;
+        let else_is_type =
+            self.is_type_expression(else_expr.as_ref().expect("conditional has a false branch"))?;
+        Ok(then_is_type && else_is_type)
     }
 
     fn assignment_value(
@@ -223,6 +284,13 @@ impl<'a> TreeConverter<'a> {
             ExprContextAll::ParameterNameContext(name) if name.QMark().is_some() => Err(
                 TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
             ),
+            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_)
+                if self.is_type_expression(expr)? =>
+            {
+                Err(TypeParseError::UnsupportedNumericExpression(
+                    self.source.to_string(),
+                ))
+            }
             _ => self.integer_expr(expr).map(AssignmentValue::Integer),
         }
     }
@@ -280,6 +348,35 @@ impl<'a> TreeConverter<'a> {
                     .as_ref()
                     .expect("binary expression has a right operand"),
             ),
+            ExprContextAll::ComparisonContext(_) => {
+                Err(TypeParseError::ExpectedInteger(self.source.to_string()))
+            }
+            ExprContextAll::TernaryContext(conditional) => Ok(IntegerParameter::Conditional {
+                condition: Box::new(
+                    self.boolean_expr(
+                        conditional
+                            .ifExpr
+                            .as_ref()
+                            .expect("conditional has a condition"),
+                    )?,
+                ),
+                then_value: Box::new(
+                    self.integer_expr(
+                        conditional
+                            .thenExpr
+                            .as_ref()
+                            .expect("conditional has a true branch"),
+                    )?,
+                ),
+                else_value: Box::new(
+                    self.integer_expr(
+                        conditional
+                            .elseExpr
+                            .as_ref()
+                            .expect("conditional has a false branch"),
+                    )?,
+                ),
+            }),
             ExprContextAll::FunctionCallContext(call) => {
                 let name = self.terminal_text(&call.Identifier().expect("call has a name"));
                 let arguments = call.expr_all();
@@ -334,6 +431,46 @@ impl<'a> TreeConverter<'a> {
             }
             ExprContextAll::TypeLiteralContext(_) | ExprContextAll::ParameterNameContext(_) => {
                 Err(TypeParseError::ExpectedInteger(self.source.to_string()))
+            }
+            _ => Err(TypeParseError::UnsupportedNumericExpression(
+                self.source.to_string(),
+            )),
+        }
+    }
+
+    fn boolean_expr(&self, expr: &ExprContextAll<'a>) -> Result<BooleanExpr, TypeParseError> {
+        match expr {
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                self.boolean_expr(&grouped.expr().expect("parentheses contain an expression"))
+            }
+            ExprContextAll::ComparisonContext(binary) => {
+                let operator = binary.op.as_ref().expect("comparison has an operator");
+                if operator.get_token_type() != SubstraitType_Gt {
+                    return Err(TypeParseError::UnsupportedNumericExpression(
+                        self.source.to_string(),
+                    ));
+                }
+                Ok(BooleanExpr::Compare {
+                    op: ComparisonOp::Greater,
+                    left: Box::new(self.integer_expr(
+                        binary.left.as_ref().expect("comparison has a left operand"),
+                    )?),
+                    right: Box::new(
+                        self.integer_expr(
+                            binary
+                                .right
+                                .as_ref()
+                                .expect("comparison has a right operand"),
+                        )?,
+                    ),
+                })
+            }
+            ExprContextAll::LiteralNumberContext(_)
+            | ExprContextAll::TypeLiteralContext(_)
+            | ExprContextAll::ParameterNameContext(_)
+            | ExprContextAll::AddSubContext(_)
+            | ExprContextAll::MulDivContext(_) => {
+                Err(TypeParseError::ExpectedBoolean(self.source.to_string()))
             }
             _ => Err(TypeParseError::UnsupportedNumericExpression(
                 self.source.to_string(),
@@ -559,11 +696,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn type_valued_return_conditionals_are_unsupported() {
+        for source in [
+            "1 > 0 ? i32 : i64",
+            "(1 > 0 ? i32 : i64)",
+            "1 > 0 ? (1 > 0 ? i32 : i64) : i64",
+            "1 > 0 ? i32 : (1 > 0 ? i32 : i64)",
+            "IF 1 > 0 THEN i32 ELSE i64",
+            "IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64",
+        ] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(TypeParseError::UnsupportedNumericExpression(_))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_type_conditionals_report_unsupported_types() {
+        for source in [
+            "list<1 > 0 ? i32 : i64>",
+            "list<(1 > 0 ? i32 : i64)>",
+            "list<IF 1 > 0 THEN i32 ELSE i64>",
+        ] {
+            let error = parse_return_type(source)
+                .err()
+                .expect("conditional is unsupported");
+            assert_eq!(
+                error,
+                TypeParseError::UnsupportedSyntax {
+                    construct: "conditional",
+                    type_string: source.to_string(),
+                }
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("conditional types are not supported yet: {source}")
+            );
+        }
+    }
+
+    #[test]
+    fn types_in_integer_positions_are_still_errors() {
+        for source in [
+            "varchar<i32>",
+            "varchar<1 > 0 ? i32 : i64>",
+            "1 > 0 ? i32 : 2",
+            "T = 1 > 0 ? i32 : 2\nlist<T>",
+            "varchar<1 > 0 ? (1 > 0 ? i32 : i64) : i64>",
+        ] {
+            assert!(
+                matches!(
+                    parse_return_type(source),
+                    Err(TypeParseError::ExpectedInteger(_))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn non_integer_assignments_are_unsupported() {
         for source in [
             "T = i32\nlist<T>",
             "T = point?\nlist<T>",
             "T = (point?)\nlist<T>",
+            "T = 1 > 0 ? i32 : i64\nlist<T>",
+            "T = (1 > 0 ? i32 : i64)\nlist<T>",
+            "T = 1 > 0 ? (1 > 0 ? i32 : i64) : i64\nlist<T>",
+            "T = IF 1 > 0 THEN i32 ELSE i64\nlist<T>",
+            "T = IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64\nlist<T>",
             "is_wide = P > 18\ndecimal<18, 0>",
         ] {
             assert!(
@@ -612,6 +817,129 @@ mod tests {
                 vec![
                     TypeExprParam::Integer(IntegerParameter::Variable("P".into())),
                     TypeExprParam::Integer(IntegerParameter::Variable("S".into())),
+                ],
+                false,
+            )
+        );
+    }
+
+    #[test]
+    fn parse_conditionals_retain_the_condition_and_both_branches() {
+        let condition = BooleanExpr::Compare {
+            op: ComparisonOp::Greater,
+            left: Box::new(IntegerParameter::Variable("P".into())),
+            right: Box::new(IntegerParameter::Literal(38)),
+        };
+        let expected = IntegerParameter::Conditional {
+            condition: Box::new(condition),
+            then_value: Box::new(IntegerParameter::Literal(38)),
+            else_value: Box::new(IntegerParameter::Variable("P".into())),
+        };
+        assert_eq!(
+            parse_integer_parameter("P > 38 ? 38 : P").unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn parse_conditionals_bind_less_tightly_than_arithmetic() {
+        let sum = IntegerParameter::BinaryExpression {
+            op: BinaryOp::Add,
+            left: Box::new(IntegerParameter::Variable("S".into())),
+            right: Box::new(IntegerParameter::Literal(1)),
+        };
+        let expected = IntegerParameter::Conditional {
+            condition: Box::new(BooleanExpr::Compare {
+                op: ComparisonOp::Greater,
+                left: Box::new(IntegerParameter::Variable("P".into())),
+                right: Box::new(IntegerParameter::Literal(0)),
+            }),
+            then_value: Box::new(sum),
+            else_value: Box::new(IntegerParameter::Literal(0)),
+        };
+        assert_eq!(
+            parse_integer_parameter("P > 0 ? S + 1 : 0").unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn conditional_operands_have_distinct_types() {
+        for source in [
+            "1 ? 2 : 3",
+            "(P + 1) ? 2 : 3",
+            "i32 ? 2 : 3",
+            "(P > 1) + 1",
+            "min(P > 1, 2)",
+            "P > 1 ? i32 : 2",
+            "P > 1 ? 2 : i32",
+            "P > S > 1 ? 2 : 3",
+        ] {
+            assert!(parse_integer_parameter(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn parse_comparisons_bind_less_tightly_than_arithmetic() {
+        let sum = IntegerParameter::BinaryExpression {
+            op: BinaryOp::Add,
+            left: Box::new(IntegerParameter::Variable("P".into())),
+            right: Box::new(IntegerParameter::Literal(1)),
+        };
+        let difference = IntegerParameter::BinaryExpression {
+            op: BinaryOp::Subtract,
+            left: Box::new(IntegerParameter::Variable("S".into())),
+            right: Box::new(IntegerParameter::Literal(1)),
+        };
+        let expected = BooleanExpr::Compare {
+            op: ComparisonOp::Greater,
+            left: Box::new(sum),
+            right: Box::new(difference),
+        };
+        let source = "P + 1 > S - 1";
+        let tree = parse_tree(source).unwrap();
+        assert_eq!(
+            TreeConverter { source }
+                .boolean_expr(&tree.expr().unwrap())
+                .unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn parse_nested_conditional_types_leave_both_closing_brackets() {
+        let condition = BooleanExpr::Compare {
+            op: ComparisonOp::Greater,
+            left: Box::new(IntegerParameter::Variable("L".into())),
+            right: Box::new(IntegerParameter::Literal(10)),
+        };
+        let length = IntegerParameter::Conditional {
+            condition: Box::new(condition),
+            then_value: Box::new(IntegerParameter::Literal(10)),
+            else_value: Box::new(IntegerParameter::Variable("L".into())),
+        };
+        let element = TypeExpr::Simple("varchar", vec![TypeExprParam::Integer(length)], false);
+        let expected = TypeExpr::Simple("list", vec![TypeExprParam::Type(element)], false);
+        assert_eq!(parse("list<varchar<L > 10 ? 10 : L>>").unwrap(), expected);
+    }
+
+    #[test]
+    fn parse_nullable_types_do_not_start_conditionals() {
+        assert_eq!(
+            parse("list<any1?>").unwrap(),
+            TypeExpr::Simple(
+                "list",
+                vec![TypeExprParam::Type(TypeExpr::TypeVariable(1, true))],
+                false,
+            )
+        );
+        assert_eq!(
+            parse("map<string, any?>").unwrap(),
+            TypeExpr::Simple(
+                "map",
+                vec![
+                    TypeExprParam::Type(TypeExpr::Simple("string", vec![], false)),
+                    TypeExprParam::Type(TypeExpr::Simple("any", vec![], true)),
                 ],
                 false,
             )
@@ -924,7 +1252,7 @@ mod tests {
         for source in [
             "decimal<P1 = 2, S>",
             "u!box<unsupported(P, 2)>",
-            "decimal<P > 1 ? P : 1, 0>",
+            "decimal<P >= 1 ? P : 1, 0>",
         ] {
             assert_eq!(
                 parse(source),
