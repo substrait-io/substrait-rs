@@ -1455,7 +1455,6 @@ mod tests {
     use super::super::extensions::TypeContext;
     use super::super::type_parser::parse_integer_parameter as parse_integer_expression;
     use super::*;
-    use crate::parse::text::simple_extensions::TypeExpr;
     use crate::parse::text::simple_extensions::argument::EnumOptions as ParsedEnumOptions;
     use crate::text::simple_extensions;
     use std::iter::FromIterator;
@@ -1467,13 +1466,12 @@ mod tests {
 
     /// Parse a string into a [Type]
     fn parse_type(expr: &str) -> Type {
-        let parsed = TypeExpr::parse(expr).unwrap();
-        Type::try_from(parsed).unwrap()
+        Type::parse(expr).unwrap()
     }
 
     /// Parse a string into a [Type], returning the result
     fn parse_type_result(expr: &str) -> Result<Type, ExtensionTypeError> {
-        Type::try_from(TypeExpr::parse(expr)?)
+        Type::parse(expr)
     }
 
     /// Parse a string into a builtin [Type], with no unresolved
@@ -2123,7 +2121,7 @@ mod tests {
             ),
         ] {
             let input = format!("{}?<N>", name.to_ascii_uppercase());
-            let expression = Type::try_from(TypeExpr::parse(&input).unwrap()).unwrap();
+            let expression = Type::parse(&input).unwrap();
             assert_eq!(
                 expression,
                 Type::new(expected, true),
@@ -2149,7 +2147,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                Type::try_from(TypeExpr::parse(input).unwrap()).unwrap(),
+                Type::parse(input).unwrap(),
                 Type::new(TypeKind::Decimal { precision, scale }, false)
             );
         }
@@ -2500,8 +2498,7 @@ mod tests {
         ];
 
         for (input, expected) in cases {
-            let parsed = TypeExpr::parse(input).unwrap();
-            let concrete = Type::try_from(parsed).unwrap();
+            let concrete = Type::parse(input).unwrap();
             let actual = concrete.to_string();
 
             assert_eq!(actual, expected, "unexpected display for {input}");

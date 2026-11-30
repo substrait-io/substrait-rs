@@ -910,7 +910,7 @@ scalar_functions:
     #[cfg(feature = "extensions")]
     #[test]
     fn test_core_scalar_declarations_parse_without_skipping() {
-        use super::super::{ReturnType, Type, TypeExpr};
+        use super::super::{ReturnType, Type};
         use crate::text::simple_extensions::{ArgumentsItem, Type as RawType};
         use std::collections::HashMap;
 
@@ -939,8 +939,7 @@ scalar_functions:
                             ArgumentsItem::TypeArg(argument) => &argument.type_,
                             ArgumentsItem::EnumerationArg(_) => continue,
                         };
-                        let expression = TypeExpr::parse(source).unwrap();
-                        Type::try_from(expression).unwrap_or_else(|error| {
+                        Type::parse(source).unwrap_or_else(|error| {
                             panic!("{urn}/{} argument: {error}", function.name)
                         });
                     }
