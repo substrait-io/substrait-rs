@@ -9,4 +9,4 @@ pub use simple_extension_declaration::{
 };
 
 mod simple_extension_urn;
-pub use simple_extension_urn::SimpleExtensionUrn;
+pub use simple_extension_urn::{SimpleExtensionUrn, SimpleExtensionUrnError};

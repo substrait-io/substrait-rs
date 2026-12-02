@@ -12,6 +12,9 @@ pub use version::{Version, VersionError};
 mod plan_version;
 pub use plan_version::{PlanVersion, PlanVersionError};
 
+mod plan;
+pub use plan::{Plan, PlanError};
+
 use crate::{
     parse::{
         Anchor,
@@ -43,7 +46,7 @@ impl super::Context for PlanExtensions<'_> {}
 
 impl<'r> PlanExtensions<'r> {
     /// Create empty plan extensions that resolve against `registry`.
-    pub fn new(registry: &'r Registry) -> Self {
+    pub(crate) fn new(registry: &'r Registry) -> Self {
         Self {
             registry,
             simple_extensions: HashMap::new(),
