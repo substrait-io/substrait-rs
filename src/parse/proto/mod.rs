@@ -11,26 +11,41 @@ mod plan_version;
 pub use plan_version::{PlanVersion, PlanVersionError};
 
 use crate::{
-    parse::{Anchor, context::ContextError, proto::extensions::SimpleExtensionUrn},
+    parse::{
+        Anchor, context::ContextError, proto::extensions::SimpleExtensionUrn,
+        text::simple_extensions::Registry,
+    },
     urn::Urn,
 };
 
 pub mod extensions;
 
-/// Tracks the known anchors for simple extensions, as needed for parsing a
-/// Substrait protobuf.
+/// The simple extensions of a Substrait plan, linked to the [Registry] that
+/// defines them.
 ///
-/// At the moment, this only tracks simple extension URNs by anchor, as further
-/// parsing of simple extensions, or the protobuf plan itself, is not supported
-/// yet.
-#[derive(Default)]
-pub struct ExtensionAnchors {
+/// At the moment, this only tracks simple extension URNs by anchor.
+pub struct PlanExtensions<'r> {
+    /// The registry that defines the extensions this plan refers to.
+    registry: &'r Registry,
     simple_extensions: HashMap<Anchor<SimpleExtensionUrn>, Urn>,
 }
 
-impl super::Context for ExtensionAnchors {}
+impl super::Context for PlanExtensions<'_> {}
 
-impl ExtensionAnchors {
+impl<'r> PlanExtensions<'r> {
+    /// Create empty plan extensions that resolve against `registry`.
+    pub fn new(registry: &'r Registry) -> Self {
+        Self {
+            registry,
+            simple_extensions: HashMap::new(),
+        }
+    }
+
+    /// Returns the registry that defines the extensions this plan refers to.
+    pub fn registry(&self) -> &'r Registry {
+        self.registry
+    }
+
     /// Register a [SimpleExtensionUrn] with this registry, rejecting duplicate
     /// anchors.
     pub fn add_simple_extension_urn(
