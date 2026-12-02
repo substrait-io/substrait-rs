@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use super::{
-    ExtensionFile, SimpleExtensionsError, scalar_functions::ScalarFunction, types::CustomType,
+    ExtensionFile, SimpleExtensionsError, scalar_functions::ScalarFunctionVariant,
+    types::CustomType,
 };
 use crate::{
     parse::{Context, Parse},
@@ -27,10 +28,10 @@ use crate::{
 pub struct SimpleExtensions {
     /// Types defined in this extension file
     types: HashMap<String, CustomType>,
-    /// Scalar functions defined in this extension file
+    /// Scalar function implementations defined in this extension file, by signature
     ///
     /// TODO: Add support for window functions (issue #446) and aggregate functions (issue #447)
-    scalar_functions: HashMap<String, ScalarFunction>,
+    scalar_functions: HashMap<String, ScalarFunctionVariant>,
 }
 
 impl SimpleExtensions {
@@ -62,41 +63,43 @@ impl SimpleExtensions {
         self.types
     }
 
-    /// Add a scalar function to the context, merging with existing functions of the same name.
-    ///
-    /// When duplicate function names are encountered, implementations are merged (unioned).
-    /// The existing description is kept if present, otherwise the new description is used.
-    ///
-    /// See: https://github.com/substrait-io/substrait/issues/931
-    pub(super) fn add_scalar_function(&mut self, scalar_function: ScalarFunction) {
+    /// Add a scalar function implementation. Its signature must be unique.
+    pub(super) fn add_scalar_function(
+        &mut self,
+        scalar_function: ScalarFunctionVariant,
+    ) -> Result<(), SimpleExtensionsError> {
         use std::collections::hash_map::Entry;
-        match self.scalar_functions.entry(scalar_function.name.clone()) {
-            Entry::Vacant(e) => {
-                e.insert(scalar_function);
+        match self.scalar_functions.entry(scalar_function.signature()) {
+            Entry::Vacant(entry) => {
+                entry.insert(scalar_function);
+                Ok(())
             }
-            Entry::Occupied(mut e) => {
-                Self::merge_scalar_function(e.get_mut(), scalar_function);
-            }
+            Entry::Occupied(entry) => Err(SimpleExtensionsError::DuplicateFunctionSignature {
+                signature: entry.key().clone(),
+            }),
         }
     }
 
-    /// Merge a new scalar function into an existing one.
+    /// Get a scalar function implementation by its function signature, such as
+    /// `add:i32_i32` or `now:` for an implementation without arguments.
     ///
-    /// Unions the implementations. Keeps the existing description if present,
-    /// otherwise uses the new description.
-    // TODO: Reject conflicting implementations instead of blindly merging.
-    fn merge_scalar_function(existing: &mut ScalarFunction, new: ScalarFunction) {
-        existing.impls.extend(new.impls);
-        existing.description = existing.description.take().or(new.description);
+    /// See <https://substrait.io/extensions/#function-signature>.
+    pub fn get_scalar_function(&self, signature: &str) -> Option<&ScalarFunctionVariant> {
+        self.scalar_functions.get(signature)
     }
 
-    /// Get a scalar function by name
-    pub fn get_scalar_function(&self, name: &str) -> Option<&ScalarFunction> {
-        self.scalar_functions.get(name)
+    /// Get an iterator over the implementations of the scalar function with the given name.
+    pub fn scalar_function_overloads<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a ScalarFunctionVariant> {
+        self.scalar_functions
+            .values()
+            .filter(move |scalar_function| scalar_function.name == name)
     }
 
-    /// Get an iterator over all scalar functions
-    pub fn scalar_functions(&self) -> impl Iterator<Item = &ScalarFunction> {
+    /// Get an iterator over all scalar function implementations
+    pub fn scalar_functions(&self) -> impl Iterator<Item = &ScalarFunctionVariant> {
         self.scalar_functions.values()
     }
 }
@@ -152,9 +155,11 @@ impl Parse<TypeContext> for RawExtensions {
         }
 
         for scalar_fn in scalar_functions {
-            match ScalarFunction::from_raw(scalar_fn, ctx) {
-                Ok(parsed_fn) => {
-                    extension.add_scalar_function(parsed_fn);
+            match ScalarFunctionVariant::from_raw(scalar_fn, ctx) {
+                Ok(implementations) => {
+                    for implementation in implementations {
+                        extension.add_scalar_function(implementation)?;
+                    }
                 }
                 Err(super::scalar_functions::ScalarFunctionError::NotYetImplemented(_)) => {
                     // Skip functions with unimplemented features (e.g., type derivations)
