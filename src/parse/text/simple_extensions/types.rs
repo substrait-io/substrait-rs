@@ -195,6 +195,43 @@ impl TypeKind {
             )
     }
 
+    /// The short name of this type in a function signature, such as `vchar` for
+    /// `varchar<L1>` or `any` for `any1`.
+    ///
+    /// See <https://substrait.io/extensions/#type-short-names>.
+    pub fn short_name(&self) -> String {
+        let short_name = match self {
+            TypeKind::Boolean => "bool",
+            TypeKind::I8 => "i8",
+            TypeKind::I16 => "i16",
+            TypeKind::I32 => "i32",
+            TypeKind::I64 => "i64",
+            TypeKind::Fp32 => "fp32",
+            TypeKind::Fp64 => "fp64",
+            TypeKind::String => "str",
+            TypeKind::Binary => "vbin",
+            TypeKind::Date => "date",
+            TypeKind::IntervalYear => "iyear",
+            TypeKind::Uuid => "uuid",
+            TypeKind::FixedChar { .. } => "fchar",
+            TypeKind::VarChar { .. } => "vchar",
+            TypeKind::FixedBinary { .. } => "fbin",
+            TypeKind::Decimal { .. } => "dec",
+            TypeKind::PrecisionTime { .. } => "pt",
+            TypeKind::PrecisionTimestamp { .. } => "pts",
+            TypeKind::PrecisionTimestampTz { .. } => "ptstz",
+            TypeKind::IntervalDay { .. } => "iday",
+            TypeKind::IntervalCompound { .. } => "icompound",
+            TypeKind::Extension { name, .. } => return format!("u!{name}"),
+            TypeKind::List(_) => "list",
+            TypeKind::Map { .. } => "map",
+            TypeKind::Struct(_) | TypeKind::NamedStruct { .. } => "struct",
+            TypeKind::Func { .. } => "func",
+            TypeKind::Any | TypeKind::Variable { .. } => "any",
+        };
+        short_name.to_string()
+    }
+
     fn fmt_with_nullability(&self, f: &mut fmt::Formatter<'_>, nullable: bool) -> fmt::Result {
         let nullability = if nullable { "?" } else { "" };
         let name = match self {
@@ -1985,6 +2022,46 @@ mod tests {
         for (expr, expected) in cases {
             let found = parse_simple(expr);
             assert_eq!(found, expected, "unexpected type for {expr}");
+        }
+    }
+
+    #[test]
+    fn short_names_match_the_spec() {
+        for (source, short_name) in [
+            ("boolean", "bool"),
+            ("i8", "i8"),
+            ("i16", "i16"),
+            ("i32?", "i32"),
+            ("i64", "i64"),
+            ("fp32", "fp32"),
+            ("fp64", "fp64"),
+            ("string", "str"),
+            ("binary", "vbin"),
+            ("date", "date"),
+            ("interval_year", "iyear"),
+            ("uuid", "uuid"),
+            ("fixedchar<L1>", "fchar"),
+            ("varchar<10>", "vchar"),
+            ("fixedbinary<L1>", "fbin"),
+            ("decimal<P1, S1>", "dec"),
+            ("precision_time<P>", "pt"),
+            ("precision_timestamp<P>", "pts"),
+            ("precision_timestamp_tz<P>", "ptstz"),
+            ("interval_day<P>", "iday"),
+            ("interval_compound<P>", "icompound"),
+            ("u!point?", "u!point"),
+            ("list<any1>", "list"),
+            ("map<string, i32>", "map"),
+            ("struct<i32, string>", "struct"),
+            ("func<any1 -> any2>", "func"),
+            ("any", "any"),
+            ("any1?", "any"),
+        ] {
+            assert_eq!(
+                Type::parse(source).unwrap().kind.short_name(),
+                short_name,
+                "{source}"
+            );
         }
     }
 
