@@ -4,10 +4,9 @@
 
 use std::{collections::HashSet, ops::Deref};
 
-use indexmap::IndexMap;
 use thiserror::Error;
 
-use super::types::{ExtensionTypeError, Type, TypeKind};
+use super::types::{ExtensionTypeError, Type, parse_struct_type};
 use crate::{
     parse::{Context, Parse},
     text::simple_extensions,
@@ -307,22 +306,6 @@ fn parse_value_type(value: simple_extensions::Type) -> Result<Type, ExtensionTyp
     }
 }
 
-/// Parse an inline struct type such as `{field: any1}`, keeping the YAML field order.
-fn parse_struct_type(
-    field_map: IndexMap<String, serde_json::Value>,
-) -> Result<Type, ExtensionTypeError> {
-    let mut fields = IndexMap::new();
-    for (field_name, field_type) in field_map {
-        let serde_json::Value::String(type_string) = field_type else {
-            return Err(ExtensionTypeError::InvalidFieldType(
-                "Struct field types must be strings".to_string(),
-            ));
-        };
-        fields.insert(field_name, Type::parse(&type_string)?);
-    }
-    Ok(Type::new(TypeKind::NamedStruct { fields }, false))
-}
-
 impl From<ValueArg> for simple_extensions::ValueArg {
     fn from(value: ValueArg) -> Self {
         simple_extensions::ValueArg {
@@ -420,9 +403,11 @@ impl From<TypeArg> for ArgumentsItem {
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::TypeKind;
     use super::*;
     use crate::text::simple_extensions;
     use crate::{parse::Context, text};
+    use indexmap::IndexMap;
 
     /// A test context for parsing simple extensions. These extensions do not need any additional context,
     pub struct TestContext;
