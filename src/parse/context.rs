@@ -4,7 +4,9 @@
 
 use thiserror::Error;
 
-use crate::parse::proto::extensions::SimpleExtensionUrn;
+use crate::parse::proto::extensions::{
+    ExtensionFunction, ExtensionType, ExtensionTypeVariation, SimpleExtensionUrn,
+};
 use crate::parse::{Anchor, Parse};
 
 /// A parse context.
@@ -33,6 +35,18 @@ pub enum ContextError {
     /// Duplicate anchor for simple extension.
     #[error("duplicate anchor `{0}` for simple extension")]
     DuplicateSimpleExtension(Anchor<SimpleExtensionUrn>),
+
+    /// Duplicate anchor for extension type.
+    #[error("duplicate anchor `{0}` for extension type")]
+    DuplicateExtensionType(Anchor<ExtensionType>),
+
+    /// Duplicate anchor for extension type variation.
+    #[error("duplicate anchor `{0}` for extension type variation")]
+    DuplicateExtensionTypeVariation(Anchor<ExtensionTypeVariation>),
+
+    /// Duplicate anchor for extension function.
+    #[error("duplicate anchor `{0}` for extension function")]
+    DuplicateExtensionFunction(Anchor<ExtensionFunction>),
 
     /// Unsupported simple extension urn.
     #[error("unsupported simple extension urn: {0}")]
