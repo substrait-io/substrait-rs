@@ -919,35 +919,9 @@ impl Parse<TypeContext> for RawType {
                 Ok(parsed_type)
             }
             RawType::Object(field_map) => {
-                // Type structure in Substrait must preserve field order (see
-                // substrait-io/substrait#915). The typify generation uses
-                // IndexMap to retain the YAML order so that the order of the
-                // fields in the structure matches that of the extensions file.
-                let mut fields = IndexMap::new();
-
-                for (field_name, field_type_value) in field_map {
-                    let type_string = match field_type_value {
-                        serde_json::Value::String(s) => s,
-                        _ => {
-                            return Err(ExtensionTypeError::InvalidFieldType(
-                                "Struct field types must be strings".to_string(),
-                            ));
-                        }
-                    };
-
-                    let field_type = expect_concrete_type(Type::parse(&type_string)?)?;
-                    let mut link = |name: &str| ctx.linked(name);
-                    field_type.visit_references(&mut link);
-
-                    if fields.insert(field_name.clone(), field_type).is_some() {
-                        return Err(ExtensionTypeError::DuplicateFieldName { field_name });
-                    }
-                }
-
-                Ok(Type {
-                    kind: TypeKind::NamedStruct { fields },
-                    nullable: false,
-                })
+                let structure = expect_concrete_type(parse_struct_type(field_map)?)?;
+                structure.visit_references(&mut |name| ctx.linked(name));
+                Ok(structure)
             }
         }
     }
@@ -1171,6 +1145,39 @@ pub(super) fn validate_integer_parameter(
     }
 
     Ok(IntegerParameter::Literal(i64::from(value)))
+}
+
+/// Parse an inline struct such as `{x: i32, y: i32}`.
+pub(super) fn parse_struct_type(
+    field_map: IndexMap<String, serde_json::Value>,
+) -> Result<Type, ExtensionTypeError> {
+    // Type structure in Substrait must preserve field order (see
+    // substrait-io/substrait#915). The typify generation uses
+    // IndexMap to retain the YAML order so that the order of the
+    // fields in the structure matches that of the extensions file.
+    let mut fields = IndexMap::new();
+
+    for (field_name, field_type_value) in field_map {
+        let type_string = match field_type_value {
+            serde_json::Value::String(s) => s,
+            _ => {
+                return Err(ExtensionTypeError::InvalidFieldType(
+                    "Struct field types must be strings".to_string(),
+                ));
+            }
+        };
+
+        let field_type = Type::parse(&type_string)?;
+
+        if fields.insert(field_name.clone(), field_type).is_some() {
+            return Err(ExtensionTypeError::DuplicateFieldName { field_name });
+        }
+    }
+
+    Ok(Type {
+        kind: TypeKind::NamedStruct { fields },
+        nullable: false,
+    })
 }
 
 /// Require a concrete type for extension structures.
@@ -1535,21 +1542,23 @@ mod tests {
 
     #[test]
     fn test_structure_parsing_still_requires_concrete_types() {
-        for raw in [
-            RawType::String("any1?".into()),
-            RawType::Object(IndexMap::from([(
-                "field".into(),
-                Value::String("any1?".into()),
-            )])),
-        ] {
-            assert!(matches!(
-                raw.parse(&mut TypeContext::default()),
-                Err(ExtensionTypeError::InvalidAnyTypeVariable {
-                    id: 1,
-                    nullability: true
-                })
-            ));
-        }
+        assert!(matches!(
+            RawType::String("any1?".into()).parse(&mut TypeContext::default()),
+            Err(ExtensionTypeError::InvalidAnyTypeVariable {
+                id: 1,
+                nullability: true
+            })
+        ));
+
+        let raw = RawType::Object(IndexMap::from([(
+            "field".into(),
+            Value::String("any1?".into()),
+        )]));
+        assert!(matches!(
+            raw.parse(&mut TypeContext::default()),
+            Err(ExtensionTypeError::ExpectedConcreteType { type_string })
+                if type_string == "{field: any1?}"
+        ));
     }
 
     #[test]
