@@ -10,7 +10,7 @@
 //! * [`SimpleExtensions`] – the validated objects declared by a single
 //!   extension file.
 //! * [`CustomType`] / [`Type`] – type definitions and type expressions.
-//! * [`ScalarFunction`] – parsed scalar function declarations.
+//! * [`ScalarFunctionVariant`] – parsed scalar function implementations, one per signature.
 //! * [`Registry`] – a reusable lookup structure that stores validated extension
 //!   files and exposes typed access to their contents.
 
@@ -31,9 +31,7 @@ pub use extensions::SimpleExtensions;
 pub use file::ExtensionFile;
 pub use registry::Registry;
 pub use return_type::{Assignment, AssignmentValue, ReturnType};
-pub use scalar_functions::{
-    Impl as ScalarFunctionImpl, NullabilityHandling, Options, ScalarFunction, VariadicBehavior,
-};
+pub use scalar_functions::{NullabilityHandling, Options, ScalarFunctionVariant, VariadicBehavior};
 pub use type_parser::TypeParseError;
 pub use types::{
     BinaryOp, CustomType, ExtensionTypeError, IntegerParameter, NumericFunction, Type, TypeKind,
@@ -75,5 +73,11 @@ pub enum SimpleExtensionsError {
     DuplicateTypeName {
         /// The repeated type name
         name: String,
+    },
+    /// Two function implementations in the same extension share a signature
+    #[error("duplicate function signature `{signature}`")]
+    DuplicateFunctionSignature {
+        /// The repeated function signature, such as `add:i32_i32`
+        signature: String,
     },
 }

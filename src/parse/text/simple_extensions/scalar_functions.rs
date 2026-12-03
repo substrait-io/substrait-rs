@@ -57,44 +57,13 @@ pub enum ScalarFunctionError {
     NotYetImplemented(String),
 }
 
-/// A validated scalar function definition with one or more implementations
+/// A scalar function implementation (overload), identified by its [signature](Self::signature).
 #[derive(Clone, Debug, PartialEq)]
-pub struct ScalarFunction {
+pub struct ScalarFunctionVariant {
     /// Function name
     pub name: String,
-    /// Human-readable description
+    /// Human-readable description of the function
     pub description: Option<String>,
-    /// Function implementations (overloads)
-    pub impls: Vec<Impl>,
-}
-
-impl ScalarFunction {
-    /// Parse a scalar function from raw YAML with the provided type context.
-    pub(super) fn from_raw(
-        raw: RawScalarFunction,
-        ctx: &mut TypeContext,
-    ) -> Result<Self, ScalarFunctionError> {
-        if raw.impls.is_empty() {
-            return Err(ScalarFunctionError::NoImplementations { name: raw.name });
-        }
-
-        let impls = raw
-            .impls
-            .into_iter()
-            .map(|impl_| Impl::from_raw(impl_, ctx))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(ScalarFunction {
-            name: raw.name,
-            description: raw.description,
-            impls,
-        })
-    }
-}
-
-/// A single function implementation (overload) with parsed signature types.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Impl {
     /// Function arguments with types and optional names/descriptions
     pub args: Vec<ArgumentsItem>,
     /// Configurable function options (e.g., overflow behavior, rounding modes)
@@ -125,9 +94,39 @@ pub struct Impl {
     pub implementation: HashMap<String, String>,
 }
 
-impl Impl {
-    /// Parse an implementation from raw YAML with the provided type context.
+impl ScalarFunctionVariant {
+    /// Parse each implementation of a raw scalar function with the provided type context.
     pub(super) fn from_raw(
+        raw: RawScalarFunction,
+        ctx: &mut TypeContext,
+    ) -> Result<Vec<Self>, ScalarFunctionError> {
+        if raw.impls.is_empty() {
+            return Err(ScalarFunctionError::NoImplementations { name: raw.name });
+        }
+
+        raw.impls
+            .into_iter()
+            .map(|impl_| Self::from_raw_impl(&raw.name, raw.description.as_deref(), impl_, ctx))
+            .collect()
+    }
+
+    /// This implementation's function signature, such as `add:i32_i32`.
+    ///
+    /// See <https://substrait.io/extensions/#function-signature>.
+    pub fn signature(&self) -> String {
+        let argument_signature = self
+            .args
+            .iter()
+            .map(ArgumentsItem::short_name)
+            .collect::<Vec<_>>()
+            .join("_");
+        format!("{}:{argument_signature}", self.name)
+    }
+
+    /// Parse one implementation from raw YAML with the provided type context.
+    fn from_raw_impl(
+        name: &str,
+        description: Option<&str>,
         raw: RawImpl,
         ctx: &mut TypeContext,
     ) -> Result<Self, ScalarFunctionError> {
@@ -185,7 +184,9 @@ impl Impl {
             None => Vec::new(),
         };
 
-        Ok(Impl {
+        Ok(ScalarFunctionVariant {
+            name: name.to_string(),
+            description: description.map(str::to_string),
             args,
             options: raw.options.as_ref().map(Options::from).unwrap_or_default(),
             variadic,
@@ -403,7 +404,7 @@ mod tests {
         };
 
         let mut ctx = super::super::extensions::TypeContext::default();
-        let result = ScalarFunction::from_raw(raw, &mut ctx);
+        let result = ScalarFunctionVariant::from_raw(raw, &mut ctx);
 
         assert!(matches!(
             result,
@@ -439,17 +440,17 @@ mod tests {
         };
 
         let mut ctx = super::super::extensions::TypeContext::default();
-        let result = ScalarFunction::from_raw(raw, &mut ctx).unwrap();
+        let result = ScalarFunctionVariant::from_raw(raw, &mut ctx).unwrap();
+        let [result] = result.as_slice() else {
+            panic!("expected one implementation, got {result:?}");
+        };
 
         assert_eq!(result.name, "add");
         assert_eq!(result.description, Some("Addition function".to_string()));
-        assert_eq!(result.impls.len(), 1);
+        assert_eq!(result.signature(), "add:");
 
         use super::super::types::{Type, TypeKind};
-        assert_eq!(
-            result.impls[0].return_type,
-            Type::new(TypeKind::I32, false).into()
-        );
+        assert_eq!(result.return_type, Type::new(TypeKind::I32, false).into());
     }
 
     #[test]

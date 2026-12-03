@@ -28,6 +28,18 @@ pub enum ArgumentsItem {
 }
 
 impl ArgumentsItem {
+    /// The short name of this argument in a function signature.
+    ///
+    /// Enumeration arguments are `req`, type arguments are `type`, and value
+    /// arguments use the short name of their type.
+    pub fn short_name(&self) -> String {
+        match self {
+            ArgumentsItem::EnumArgument(_) => "req".to_string(),
+            ArgumentsItem::ValueArgument(value) => value.value().kind.short_name(),
+            ArgumentsItem::TypeArgument(_) => "type".to_string(),
+        }
+    }
+
     /// Parses an `Option<String>` field, rejecting it if an empty string is
     /// provided.
     #[inline]
