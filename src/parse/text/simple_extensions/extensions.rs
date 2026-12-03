@@ -2,15 +2,17 @@
 
 //! Validated simple extensions: [`SimpleExtensions`].
 //!
-//! Both type definitions and scalar function definitions are supported.
-//! Aggregate functions (see #447) and window functions (see #446) are not yet supported.
+//! Type definitions and scalar and aggregate function definitions are supported.
+//! Window functions (see #446) are not yet supported.
 
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use super::{
-    ExtensionFile, SimpleExtensionsError, scalar_functions::ScalarFunctionVariant,
+    ExtensionFile, SimpleExtensionsError,
+    aggregate_functions::{AggregateFunctionError, AggregateFunctionVariant},
+    scalar_functions::{ScalarFunctionError, ScalarFunctionVariant},
     types::CustomType,
 };
 use crate::{
@@ -29,9 +31,11 @@ pub struct SimpleExtensions {
     /// Types defined in this extension file
     types: HashMap<String, CustomType>,
     /// Scalar function implementations defined in this extension file, by signature
-    ///
-    /// TODO: Add support for window functions (issue #446) and aggregate functions (issue #447)
     scalar_functions: HashMap<String, ScalarFunctionVariant>,
+    /// Aggregate function implementations defined in this extension file, by signature
+    ///
+    /// TODO: Add support for window functions (issue #446)
+    aggregate_functions: HashMap<String, AggregateFunctionVariant>,
 }
 
 impl SimpleExtensions {
@@ -80,6 +84,26 @@ impl SimpleExtensions {
         }
     }
 
+    /// Add an aggregate function implementation. Its signature must be unique.
+    pub(super) fn add_aggregate_function(
+        &mut self,
+        aggregate_function: AggregateFunctionVariant,
+    ) -> Result<(), SimpleExtensionsError> {
+        use std::collections::hash_map::Entry;
+        match self
+            .aggregate_functions
+            .entry(aggregate_function.signature())
+        {
+            Entry::Vacant(entry) => {
+                entry.insert(aggregate_function);
+                Ok(())
+            }
+            Entry::Occupied(entry) => Err(SimpleExtensionsError::DuplicateFunctionSignature {
+                signature: entry.key().clone(),
+            }),
+        }
+    }
+
     /// Get a scalar function implementation by its function signature, such as
     /// `add:i32_i32` or `now:` for an implementation without arguments.
     ///
@@ -101,6 +125,29 @@ impl SimpleExtensions {
     /// Get an iterator over all scalar function implementations
     pub fn scalar_functions(&self) -> impl Iterator<Item = &ScalarFunctionVariant> {
         self.scalar_functions.values()
+    }
+
+    /// Get an aggregate function implementation by its function signature, such as
+    /// `avg:fp64`.
+    ///
+    /// See <https://substrait.io/extensions/#function-signature>.
+    pub fn get_aggregate_function(&self, signature: &str) -> Option<&AggregateFunctionVariant> {
+        self.aggregate_functions.get(signature)
+    }
+
+    /// Get an iterator over the implementations of the aggregate function with the given name.
+    pub fn aggregate_function_overloads<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a AggregateFunctionVariant> {
+        self.aggregate_functions
+            .values()
+            .filter(move |aggregate_function| aggregate_function.name == name)
+    }
+
+    /// Get an iterator over all aggregate function implementations
+    pub fn aggregate_functions(&self) -> impl Iterator<Item = &AggregateFunctionVariant> {
+        self.aggregate_functions.values()
     }
 }
 
@@ -144,6 +191,7 @@ impl Parse<TypeContext> for RawExtensions {
             urn,
             types,
             scalar_functions,
+            aggregate_functions,
             ..
         } = self;
         let urn = Urn::from_str(&urn)?;
@@ -161,11 +209,25 @@ impl Parse<TypeContext> for RawExtensions {
                         extension.add_scalar_function(implementation)?;
                     }
                 }
-                Err(super::scalar_functions::ScalarFunctionError::NotYetImplemented(_)) => {
+                Err(ScalarFunctionError::NotYetImplemented(_)) => {
                     // Skip functions with unimplemented features (e.g., type derivations)
                     // These will be supported in a future update
                     continue;
                 }
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        for aggregate_fn in aggregate_functions {
+            match AggregateFunctionVariant::from_raw(aggregate_fn, ctx) {
+                Ok(implementations) => {
+                    for implementation in implementations {
+                        extension.add_aggregate_function(implementation)?;
+                    }
+                }
+                Err(AggregateFunctionError::FunctionError(
+                    ScalarFunctionError::NotYetImplemented(_),
+                )) => continue,
                 Err(e) => return Err(e.into()),
             }
         }

@@ -11,11 +11,13 @@
 //!   extension file.
 //! * [`CustomType`] / [`Type`] – type definitions and type expressions.
 //! * [`ScalarFunctionVariant`] – parsed scalar function implementations, one per signature.
+//! * [`AggregateFunctionVariant`] – parsed aggregate function implementations, one per signature.
 //! * [`Registry`] – a reusable lookup structure that stores validated extension
 //!   files and exposes typed access to their contents.
 
 use thiserror::Error;
 
+mod aggregate_functions;
 pub mod argument;
 mod boolean_expr;
 mod extensions;
@@ -26,6 +28,7 @@ mod scalar_functions;
 mod type_parser;
 mod types;
 
+pub use aggregate_functions::AggregateFunctionVariant;
 pub use boolean_expr::{BooleanExpr, ComparisonOp};
 pub use extensions::SimpleExtensions;
 pub use file::ExtensionFile;
@@ -52,6 +55,9 @@ pub enum SimpleExtensionsError {
     /// Scalar function error
     #[error("Scalar function error: {0}")]
     ScalarFunctionError(#[from] scalar_functions::ScalarFunctionError),
+    /// Aggregate function error
+    #[error("Aggregate function error: {0}")]
+    AggregateFunctionError(#[from] aggregate_functions::AggregateFunctionError),
     /// Failed to parse SimpleExtensions YAML
     #[error("YAML parse error: {0}")]
     YamlParse(#[from] serde_yaml::Error),
