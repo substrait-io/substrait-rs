@@ -17,20 +17,17 @@ use crate::{
 
 pub mod extensions;
 
-/// Tracks the known anchors for simple extensions, as needed for parsing a
-/// Substrait protobuf.
+/// The simple extensions of a Substrait plan.
 ///
-/// At the moment, this only tracks simple extension URNs by anchor, as further
-/// parsing of simple extensions, or the protobuf plan itself, is not supported
-/// yet.
+/// At the moment, this only tracks simple extension URNs by anchor.
 #[derive(Default)]
-pub struct ExtensionAnchors {
+pub struct PlanExtensions {
     simple_extensions: HashMap<Anchor<SimpleExtensionUrn>, Urn>,
 }
 
-impl super::Context for ExtensionAnchors {}
+impl super::Context for PlanExtensions {}
 
-impl ExtensionAnchors {
+impl PlanExtensions {
     /// Register a [SimpleExtensionUrn] with this registry, rejecting duplicate
     /// anchors.
     pub fn add_simple_extension_urn(
