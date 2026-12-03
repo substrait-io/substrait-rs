@@ -114,17 +114,11 @@ impl ScalarFunctionVariant {
     ///
     /// See <https://substrait.io/extensions/#function-signature>.
     pub fn signature(&self) -> String {
-        let argument_signature = self
-            .args
-            .iter()
-            .map(ArgumentsItem::short_name)
-            .collect::<Vec<_>>()
-            .join("_");
-        format!("{}:{argument_signature}", self.name)
+        function_signature(&self.name, &self.args)
     }
 
     /// Parse one implementation from raw YAML with the provided type context.
-    fn from_raw_impl(
+    pub(super) fn from_raw_impl(
         name: &str,
         description: Option<&str>,
         raw: RawImpl,
@@ -203,6 +197,18 @@ impl ScalarFunctionVariant {
                 .unwrap_or_default(),
         })
     }
+}
+
+/// The signature of a function implementation, such as `add:i32_i32`.
+///
+/// See <https://substrait.io/extensions/#function-signature>.
+pub(super) fn function_signature(name: &str, args: &[ArgumentsItem]) -> String {
+    let argument_signature = args
+        .iter()
+        .map(ArgumentsItem::short_name)
+        .collect::<Vec<_>>()
+        .join("_");
+    format!("{name}:{argument_signature}")
 }
 
 /// Parse a function argument and record the extension types its type references.
