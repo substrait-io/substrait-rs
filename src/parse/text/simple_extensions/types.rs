@@ -286,7 +286,17 @@ impl TypeKind {
                 condition,
                 then_type,
                 else_type,
-            } => return write!(f, "(({condition}) ? {then_type} : {else_type})"),
+            } => {
+                write!(f, "(({condition}) ? ")?;
+                then_type
+                    .kind
+                    .fmt_with_nullability(f, nullable || then_type.nullable)?;
+                f.write_str(" : ")?;
+                else_type
+                    .kind
+                    .fmt_with_nullability(f, nullable || else_type.nullable)?;
+                return f.write_str(")");
+            }
             Self::Any => return write!(f, "any{nullability}"),
             Self::Variable { id } => return write!(f, "any{id}{nullability}"),
         };
@@ -990,7 +1000,10 @@ pub struct InvalidTypeName(String);
 pub struct Type {
     /// The type expression
     pub kind: TypeKind,
-    /// Whether this type is nullable
+    /// Whether this type is nullable.
+    ///
+    /// Formatting applies conditional nullability to both branches. Parsing the
+    /// result stores nullability on those branches rather than the conditional.
     pub nullable: bool,
 }
 
@@ -1495,6 +1508,49 @@ mod tests {
             ),
         ] {
             assert_eq!(parse_type(source).to_string(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_conditional_nullability_survives_serialization() {
+        assert_eq!(
+            parse_type("P > 0 ? i32 : i64").to_string(),
+            "(((P) > (0)) ? i32 : i64)"
+        );
+
+        for (source, nullable_source) in [
+            ("P > 0 ? i32 : i64", "P > 0 ? i32? : i64?"),
+            ("P > 0 ? i32? : i64", "P > 0 ? i32? : i64?"),
+            (
+                "P > 0 ? list<i32> : map<string, i64>",
+                "P > 0 ? list?<i32> : map?<string, i64>",
+            ),
+            (
+                "P > 0 ? u!box<i32> : u!box<i64>",
+                "P > 0 ? u!box?<i32> : u!box?<i64>",
+            ),
+            (
+                "P > 0 ? (Q > 0 ? i32 : i64) : fp64",
+                "P > 0 ? (Q > 0 ? i32? : i64?) : fp64?",
+            ),
+            (
+                "P > 0 ? i32 : (Q > 0 ? i64 : fp64)",
+                "P > 0 ? i32? : (Q > 0 ? i64? : fp64?)",
+            ),
+        ] {
+            for nullable in [false, true] {
+                let mut parsed = parse_type(source);
+                parsed.nullable = nullable;
+                let expected = parse_type(if nullable { nullable_source } else { source });
+                let formatted = parsed.to_string();
+                assert_eq!(parse_type(&formatted), expected, "{source}, {nullable}");
+
+                let RawType::String(raw) = parsed.into() else {
+                    panic!("a conditional type should serialize as a string");
+                };
+                assert_eq!(raw, formatted);
+                assert_eq!(parse_type(&raw), expected, "{source}, {nullable}");
+            }
         }
     }
 
