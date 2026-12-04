@@ -69,7 +69,7 @@ impl SimpleExtensions {
         scalar_function: ScalarFunctionVariant,
     ) -> Result<(), SimpleExtensionsError> {
         use std::collections::hash_map::Entry;
-        match self.scalar_functions.entry(scalar_function.signature()) {
+        match self.scalar_functions.entry(scalar_function.signature()?) {
             Entry::Vacant(entry) => {
                 entry.insert(scalar_function);
                 Ok(())

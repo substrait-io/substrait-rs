@@ -31,12 +31,13 @@ impl ArgumentsItem {
     /// The short name of this argument in a function signature.
     ///
     /// Enumeration arguments are `req`, type arguments are `type`, and value
-    /// arguments use the short name of their type.
-    pub fn short_name(&self) -> String {
+    /// arguments use the short name of their type. Returns `None` when a value
+    /// argument's outer type kind is unresolved.
+    pub fn short_name(&self) -> Option<String> {
         match self {
-            ArgumentsItem::EnumArgument(_) => "req".to_string(),
+            ArgumentsItem::EnumArgument(_) => Some("req".to_string()),
             ArgumentsItem::ValueArgument(value) => value.value().kind.short_name(),
-            ArgumentsItem::TypeArgument(_) => "type".to_string(),
+            ArgumentsItem::TypeArgument(_) => Some("type".to_string()),
         }
     }
 

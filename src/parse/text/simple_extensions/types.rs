@@ -167,6 +167,15 @@ pub enum TypeKind {
         /// The return type
         return_type: Box<Type>,
     },
+    /// A type-valued conditional retained without choosing a branch.
+    Conditional {
+        /// Boolean condition determining the selected type.
+        condition: Box<BooleanExpr>,
+        /// Type produced when the condition is true.
+        then_type: Box<Type>,
+        /// Type produced when the condition is false.
+        else_type: Box<Type>,
+    },
     /// An unnumbered wildcard, such as `any`.
     Any,
     /// A numbered type variable, such as `any1`.
@@ -198,38 +207,40 @@ impl TypeKind {
     /// The short name of this type in a function signature, such as `vchar` for
     /// `varchar<L1>` or `any` for `any1`.
     ///
+    /// Returns `None` for a conditional whose outer type kind is unresolved.
+    ///
     /// See <https://substrait.io/extensions/#type-short-names>.
-    pub fn short_name(&self) -> String {
-        let short_name = match self {
-            TypeKind::Boolean => "bool",
-            TypeKind::I8 => "i8",
-            TypeKind::I16 => "i16",
-            TypeKind::I32 => "i32",
-            TypeKind::I64 => "i64",
-            TypeKind::Fp32 => "fp32",
-            TypeKind::Fp64 => "fp64",
-            TypeKind::String => "str",
-            TypeKind::Binary => "vbin",
-            TypeKind::Date => "date",
-            TypeKind::IntervalYear => "iyear",
-            TypeKind::Uuid => "uuid",
-            TypeKind::FixedChar { .. } => "fchar",
-            TypeKind::VarChar { .. } => "vchar",
-            TypeKind::FixedBinary { .. } => "fbin",
-            TypeKind::Decimal { .. } => "dec",
-            TypeKind::PrecisionTime { .. } => "pt",
-            TypeKind::PrecisionTimestamp { .. } => "pts",
-            TypeKind::PrecisionTimestampTz { .. } => "ptstz",
-            TypeKind::IntervalDay { .. } => "iday",
-            TypeKind::IntervalCompound { .. } => "icompound",
-            TypeKind::Extension { name, .. } => return format!("u!{name}"),
-            TypeKind::List(_) => "list",
-            TypeKind::Map { .. } => "map",
-            TypeKind::Struct(_) | TypeKind::NamedStruct { .. } => "struct",
-            TypeKind::Func { .. } => "func",
-            TypeKind::Any | TypeKind::Variable { .. } => "any",
-        };
-        short_name.to_string()
+    pub fn short_name(&self) -> Option<String> {
+        match self {
+            TypeKind::Boolean => Some("bool".into()),
+            TypeKind::I8 => Some("i8".into()),
+            TypeKind::I16 => Some("i16".into()),
+            TypeKind::I32 => Some("i32".into()),
+            TypeKind::I64 => Some("i64".into()),
+            TypeKind::Fp32 => Some("fp32".into()),
+            TypeKind::Fp64 => Some("fp64".into()),
+            TypeKind::String => Some("str".into()),
+            TypeKind::Binary => Some("vbin".into()),
+            TypeKind::Date => Some("date".into()),
+            TypeKind::IntervalYear => Some("iyear".into()),
+            TypeKind::Uuid => Some("uuid".into()),
+            TypeKind::FixedChar { .. } => Some("fchar".into()),
+            TypeKind::VarChar { .. } => Some("vchar".into()),
+            TypeKind::FixedBinary { .. } => Some("fbin".into()),
+            TypeKind::Decimal { .. } => Some("dec".into()),
+            TypeKind::PrecisionTime { .. } => Some("pt".into()),
+            TypeKind::PrecisionTimestamp { .. } => Some("pts".into()),
+            TypeKind::PrecisionTimestampTz { .. } => Some("ptstz".into()),
+            TypeKind::IntervalDay { .. } => Some("iday".into()),
+            TypeKind::IntervalCompound { .. } => Some("icompound".into()),
+            TypeKind::Extension { name, .. } => Some(format!("u!{name}")),
+            TypeKind::List(_) => Some("list".into()),
+            TypeKind::Map { .. } => Some("map".into()),
+            TypeKind::Struct(_) | TypeKind::NamedStruct { .. } => Some("struct".into()),
+            TypeKind::Func { .. } => Some("func".into()),
+            TypeKind::Any | TypeKind::Variable { .. } => Some("any".into()),
+            TypeKind::Conditional { .. } => None,
+        }
     }
 
     fn fmt_with_nullability(&self, f: &mut fmt::Formatter<'_>, nullable: bool) -> fmt::Result {
@@ -270,6 +281,21 @@ impl TypeKind {
                     .map(|(name, field)| KeyValueDisplay(name, field, ": "));
                 write_separated(f, fields, "{", "}", ", ")?;
                 return f.write_str(nullability);
+            }
+            Self::Conditional {
+                condition,
+                then_type,
+                else_type,
+            } => {
+                write!(f, "(({condition}) ? ")?;
+                then_type
+                    .kind
+                    .fmt_with_nullability(f, nullable || then_type.nullable)?;
+                f.write_str(" : ")?;
+                else_type
+                    .kind
+                    .fmt_with_nullability(f, nullable || else_type.nullable)?;
+                return f.write_str(")");
             }
             Self::Any => return write!(f, "any{nullability}"),
             Self::Variable { id } => return write!(f, "any{id}{nullability}"),
@@ -974,7 +1000,10 @@ pub struct InvalidTypeName(String);
 pub struct Type {
     /// The type expression
     pub kind: TypeKind,
-    /// Whether this type is nullable
+    /// Whether this type is nullable.
+    ///
+    /// Formatting applies conditional nullability to both branches. Parsing the
+    /// result stores nullability on those branches rather than the conditional.
     pub nullable: bool,
 }
 
@@ -1018,6 +1047,14 @@ impl Type {
                     parameter.visit_references(on_ext);
                 }
                 return_type.visit_references(on_ext);
+            }
+            TypeKind::Conditional {
+                then_type,
+                else_type,
+                ..
+            } => {
+                then_type.visit_references(on_ext);
+                else_type.visit_references(on_ext);
             }
             _ => {}
         }
@@ -1089,7 +1126,7 @@ impl Type {
     /// Returns whether this type contains no unresolved variables.
     pub fn is_concrete(&self) -> bool {
         match &self.kind {
-            TypeKind::Any | TypeKind::Variable { .. } => false,
+            TypeKind::Any | TypeKind::Variable { .. } | TypeKind::Conditional { .. } => false,
             TypeKind::FixedChar { length }
             | TypeKind::VarChar { length }
             | TypeKind::FixedBinary { length } => length.is_concrete(),
@@ -1471,6 +1508,49 @@ mod tests {
             ),
         ] {
             assert_eq!(parse_type(source).to_string(), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_conditional_nullability_survives_serialization() {
+        assert_eq!(
+            parse_type("P > 0 ? i32 : i64").to_string(),
+            "(((P) > (0)) ? i32 : i64)"
+        );
+
+        for (source, nullable_source) in [
+            ("P > 0 ? i32 : i64", "P > 0 ? i32? : i64?"),
+            ("P > 0 ? i32? : i64", "P > 0 ? i32? : i64?"),
+            (
+                "P > 0 ? list<i32> : map<string, i64>",
+                "P > 0 ? list?<i32> : map?<string, i64>",
+            ),
+            (
+                "P > 0 ? u!box<i32> : u!box<i64>",
+                "P > 0 ? u!box?<i32> : u!box?<i64>",
+            ),
+            (
+                "P > 0 ? (Q > 0 ? i32 : i64) : fp64",
+                "P > 0 ? (Q > 0 ? i32? : i64?) : fp64?",
+            ),
+            (
+                "P > 0 ? i32 : (Q > 0 ? i64 : fp64)",
+                "P > 0 ? i32? : (Q > 0 ? i64? : fp64?)",
+            ),
+        ] {
+            for nullable in [false, true] {
+                let mut parsed = parse_type(source);
+                parsed.nullable = nullable;
+                let expected = parse_type(if nullable { nullable_source } else { source });
+                let formatted = parsed.to_string();
+                assert_eq!(parse_type(&formatted), expected, "{source}, {nullable}");
+
+                let RawType::String(raw) = parsed.into() else {
+                    panic!("a conditional type should serialize as a string");
+                };
+                assert_eq!(raw, formatted);
+                assert_eq!(parse_type(&raw), expected, "{source}, {nullable}");
+            }
         }
     }
 
@@ -2058,10 +2138,26 @@ mod tests {
             ("any1?", "any"),
         ] {
             assert_eq!(
-                Type::parse(source).unwrap().kind.short_name(),
-                short_name,
+                Type::parse(source).unwrap().kind.short_name().as_deref(),
+                Some(short_name),
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn short_names_and_concreteness_are_independent() {
+        for (source, short_name, is_concrete) in [
+            ("i32", Some("i32"), true),
+            ("any1", Some("any"), false),
+            ("varchar<L>", Some("vchar"), false),
+            ("P > 1 ? i32 : string", None, false),
+            ("1 > 0 ? i32 : i32", None, false),
+            ("list<P > 1 ? i32 : string>", Some("list"), false),
+        ] {
+            let ty = Type::parse(source).unwrap();
+            assert_eq!(ty.kind.short_name().as_deref(), short_name, "{source}");
+            assert_eq!(ty.is_concrete(), is_concrete, "{source}");
         }
     }
 

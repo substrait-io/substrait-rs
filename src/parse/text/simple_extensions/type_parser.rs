@@ -5,8 +5,8 @@
 //! into a [`Type`]. [`TreeConverter`] documents each grammar rule it
 //! converts.
 //!
-//! Integer arithmetic and boolean conditions are retained without evaluation.
-//! Type-valued conditionals remain unsupported. Other derivations return
+//! Integer arithmetic, boolean conditions and type-valued conditionals are
+//! retained without evaluation. Unsupported derivations return
 //! [`TypeParseError::UnsupportedNumericExpression`]. Built-in names, parameter
 //! counts and literal ranges are validated during conversion.
 
@@ -216,11 +216,18 @@ impl<'a> TreeConverter<'a> {
                 return self
                     .expr_as_type(&grouped.expr().expect("parentheses contain an expression"));
             }
-            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_)
-                if self.is_type_expression(expr)? =>
-            {
-                return Err(
-                    TypeParseError::UnsupportedNumericExpression(self.source.to_string()).into(),
+            ExprContextAll::TernaryContext(conditional) => {
+                return self.type_conditional(
+                    &conditional.ifExpr,
+                    &conditional.thenExpr,
+                    &conditional.elseExpr,
+                );
+            }
+            ExprContextAll::IfExprContext(conditional) => {
+                return self.type_conditional(
+                    &conditional.ifExpr,
+                    &conditional.thenExpr,
+                    &conditional.elseExpr,
                 );
             }
             _ => {}
@@ -265,14 +272,14 @@ impl<'a> TreeConverter<'a> {
                     .expr()
                     .expect("#ParenExpression wraps an expr"),
             ),
-            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_)
-                if self.is_type_expression(expr)? =>
-            {
-                Err(TypeParseError::UnsupportedSyntax {
-                    construct: "conditional",
-                    type_string: self.source.to_string(),
+            ExprContextAll::TernaryContext(_) | ExprContextAll::IfExprContext(_) => {
+                match self.integer_expr(expr) {
+                    Ok(value) => Ok(TypeParameter::Integer(value)),
+                    Err(TypeParseError::ExpectedInteger(_)) => {
+                        self.expr_as_type(expr).map(TypeParameter::Type)
+                    }
+                    Err(error) => Err(error.into()),
                 }
-                .into())
             }
             _ => Ok(TypeParameter::Integer(self.integer_expr(expr)?)),
         }
@@ -524,6 +531,28 @@ impl<'a> TreeConverter<'a> {
                 self.integer_expr(else_value.as_ref().expect("conditional has a false branch"))?,
             ),
         })
+    }
+
+    fn type_conditional(
+        &self,
+        condition: &Option<Rc<ExprContextAll<'a>>>,
+        then_type: &Option<Rc<ExprContextAll<'a>>>,
+        else_type: &Option<Rc<ExprContextAll<'a>>>,
+    ) -> Result<Type, ExtensionTypeError> {
+        Ok(Type::new(
+            TypeKind::Conditional {
+                condition: Box::new(
+                    self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?,
+                ),
+                then_type: Box::new(
+                    self.expr_as_type(then_type.as_ref().expect("conditional has a true branch"))?,
+                ),
+                else_type: Box::new(
+                    self.expr_as_type(else_type.as_ref().expect("conditional has a false branch"))?,
+                ),
+            },
+            false,
+        ))
     }
 
     fn boolean_expr(&self, expr: &ExprContextAll<'a>) -> Result<BooleanExpr, TypeParseError> {
@@ -907,7 +936,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn type_valued_return_conditionals_are_unsupported() {
+    fn type_conditionals_roundtrip() {
         for source in [
             "1 > 0 ? i32 : i64",
             "(1 > 0 ? i32 : i64)",
@@ -915,37 +944,15 @@ mod tests {
             "1 > 0 ? i32 : (1 > 0 ? i32 : i64)",
             "IF 1 > 0 THEN i32 ELSE i64",
             "IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64",
-        ] {
-            assert!(
-                matches!(
-                    ReturnType::parse(source),
-                    Err(ExtensionTypeError::ParseType(
-                        TypeParseError::UnsupportedNumericExpression(_)
-                    ))
-                ),
-                "{source}"
-            );
-        }
-    }
-
-    #[test]
-    fn nested_type_conditionals_report_unsupported_types() {
-        for source in [
             "list<1 > 0 ? i32 : i64>",
             "list<(1 > 0 ? i32 : i64)>",
             "list<IF 1 > 0 THEN i32 ELSE i64>",
         ] {
-            let error = ReturnType::parse(source).expect_err("conditional is unsupported");
+            let parsed = ReturnType::parse(source).unwrap();
             assert_eq!(
-                error,
-                ExtensionTypeError::ParseType(TypeParseError::UnsupportedSyntax {
-                    construct: "conditional",
-                    type_string: source.to_string(),
-                })
-            );
-            assert_eq!(
-                error.to_string(),
-                format!("Error parsing type: conditional types are not supported yet: {source}")
+                ReturnType::parse(&parsed.to_string()).unwrap(),
+                parsed,
+                "{source}"
             );
         }
     }
@@ -955,7 +962,6 @@ mod tests {
         for source in [
             "varchar<i32>",
             "varchar<1 > 0 ? i32 : i64>",
-            "1 > 0 ? i32 : 2",
             "T = 1 > 0 ? i32 : 2\nlist<T>",
             "varchar<1 > 0 ? (1 > 0 ? i32 : i64) : i64>",
         ] {
@@ -1830,6 +1836,48 @@ mod tests {
         assert_eq!(
             parse_integer_parameter("P > 1 ? 2 : 3").unwrap(),
             parse_integer_parameter("IF P > 1 THEN 2 ELSE 3").unwrap()
+        );
+    }
+
+    #[test]
+    fn type_conditional_conditions_must_be_boolean() {
+        for source in ["1 ? i32 : i64", "i32 ? i32 : i64", "(P + 1) ? i32 : i64"] {
+            assert!(
+                matches!(
+                    parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::ExpectedBoolean(_)
+                    ))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn type_conditionals_require_type_branches() {
+        for source in [
+            "P > 1 ? i32 : 2",
+            "P > 1 ? 2 : i64",
+            "list<P > 1 ? i32 : 2>",
+        ] {
+            assert!(
+                matches!(
+                    parse(source),
+                    Err(ExtensionTypeError::ParseType(TypeParseError::ExpectedType(
+                        _
+                    )))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_type_conditional_syntaxes_produce_the_same_nodes() {
+        assert_eq!(
+            parse("P > 1 ? i32 : i64").unwrap(),
+            parse("IF P > 1 THEN i32 ELSE i64").unwrap()
         );
     }
 

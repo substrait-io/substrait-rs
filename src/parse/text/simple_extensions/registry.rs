@@ -654,6 +654,60 @@ scalar_functions:
     }
 
     #[test]
+    fn signatureless_value_arguments_are_reported() {
+        for argument_type in ["P > 1 ? i32 : string", "IF P > 1 THEN i32 ELSE string"] {
+            let yaml = format!(
+                r#"urn: extension:example.com:signatureless_argument
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: i32
+        return: i32
+      - args:
+          - value: i32
+          - value: '{argument_type}'
+        return: i32
+"#
+            );
+            let error = ExtensionFile::read_from_str(&yaml).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    SimpleExtensionsError::ScalarFunctionError(
+                        ScalarFunctionError::MissingArgumentShortName { function_name, argument_index: 1 }
+                    ) if function_name == "example"
+                ),
+                "{argument_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn conditional_returns_and_known_argument_kinds_preserve_signatures() {
+        for (argument_type, short_name) in [
+            ("varchar<L>", "vchar"),
+            ("list<P > 1 ? i32 : string>", "list"),
+        ] {
+            let yaml = format!(
+                r#"urn: extension:example.com:conditional_signature
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: '{argument_type}'
+        return: 'P > 1 ? i32 : string'
+"#
+            );
+            let file = ExtensionFile::read_from_str(&yaml).unwrap();
+            let signature = format!("example:{short_name}");
+            let function = file.extension().get_scalar_function(&signature).unwrap();
+            assert_eq!(function.signature().unwrap(), signature);
+            assert!(!function.return_type.return_type.is_concrete());
+        }
+    }
+
+    #[test]
     fn test_duplicate_scalar_function_signatures_are_rejected() {
         let same_function = r#"urn: extension:example.com:duplicates
 scalar_functions:
@@ -800,6 +854,48 @@ scalar_functions:
                     .scalar_function_overloads("unsupported")
                     .next()
                     .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn conditional_returns_link_both_type_branches() {
+        for return_type in [
+            "P > 1 ? u!missing : i32",
+            "P > 1 ? i32 : u!missing",
+            "list<P > 1 ? i32 : u!missing>",
+        ] {
+            let raw = extension_with_custom_type_reference(
+                "extension:example.com:conditional",
+                "conditional",
+                return_type,
+                vec![],
+            );
+            assert!(
+                matches!(
+                    ExtensionFile::create(raw),
+                    Err(SimpleExtensionsError::UnresolvedTypeReference { type_name }) if type_name == "missing"
+                ),
+                "{return_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn functions_with_type_conditional_returns_are_retained() {
+        for return_type in ["P > 1 ? i32 : i64", "list<IF P > 1 THEN i32 ELSE i64>"] {
+            let raw = extension_with_custom_type_reference(
+                "extension:example.com:conditional",
+                "conditional",
+                return_type,
+                vec![],
+            );
+            let file = ExtensionFile::create(raw).unwrap();
+            assert!(
+                file.extension()
+                    .scalar_function_overloads("conditional")
+                    .next()
+                    .is_some()
             );
         }
     }
@@ -1014,17 +1110,11 @@ scalar_functions:
     #[test]
     fn unsupported_derivations_do_not_discard_supported_functions() {
         for return_type in [
-            "1 > 0 ? i32 : i64",
-            "(1 > 0 ? i32 : i64)",
             "T = i32\nlist<T>",
             "T = 1 > 0 ? i32 : i64\nlist<T>",
             "T = 1 > 0 ? (1 > 0 ? i32 : i64) : i64\nlist<T>",
             "T = IF 1 > 0 THEN i32 ELSE i64\nlist<T>",
             "T = IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64\nlist<T>",
-            "1 > 0 ? (1 > 0 ? i32 : i64) : i64",
-            "1 > 0 ? i32 : (1 > 0 ? i32 : i64)",
-            "IF 1 > 0 THEN i32 ELSE i64",
-            "IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64",
             "is_wide = P > 18\ndecimal<18, 0>",
             "B = P > 0 ? Q > 0 : R > 0\ni32",
             "B = IF P > 0 THEN Q > 0 ELSE R > 0\ni32",
