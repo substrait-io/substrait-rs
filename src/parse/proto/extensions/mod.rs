@@ -3,4 +3,4 @@
 //! Parsing of [crate::proto::extensions] types.
 
 mod simple_extension_urn;
-pub use simple_extension_urn::SimpleExtensionUrn;
+pub use simple_extension_urn::{SimpleExtensionUrn, SimpleExtensionUrnError};
