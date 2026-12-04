@@ -9,7 +9,7 @@
 //!
 //! ## Protobuf
 //!
-//! Protobuf serialization and deserialization are provided via [prost] in the
+//! Protobuf serialization and deserialization are provided via [prost](https://docs.rs/prost) in the
 //! [proto] module.
 //!
 //! ### Example
