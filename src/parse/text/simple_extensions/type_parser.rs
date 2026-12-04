@@ -1730,46 +1730,6 @@ mod tests {
     }
 
     #[test]
-    fn conditional_conditions_must_be_boolean() {
-        for source in [
-            "1 ? i32 : i64",
-            "i32 ? i32 : i64",
-            "(P + 1) ? i32 : i64",
-            "varchar<1 ? 2 : 3>",
-            "varchar<(P + 1) ? 2 : 3>",
-        ] {
-            assert!(
-                matches!(
-                    parse(source),
-                    Err(ExtensionTypeError::ParseType(
-                        TypeParseError::ExpectedBoolean(_)
-                    ))
-                ),
-                "{source}"
-            );
-        }
-    }
-
-    #[test]
-    fn type_conditionals_require_type_branches() {
-        for source in [
-            "P > 1 ? i32 : 2",
-            "P > 1 ? 2 : i64",
-            "list<P > 1 ? i32 : 2>",
-        ] {
-            assert!(
-                matches!(
-                    parse(source),
-                    Err(ExtensionTypeError::ParseType(TypeParseError::ExpectedType(
-                        _
-                    )))
-                ),
-                "{source}"
-            );
-        }
-    }
-
-    #[test]
     fn boolean_operators_preserve_their_operands() {
         for (operator, expected) in [
             ("<", ComparisonOp::Less),
@@ -1815,14 +1775,65 @@ mod tests {
     }
 
     #[test]
-    fn both_conditional_syntaxes_produce_the_same_typed_nodes() {
-        assert_eq!(
-            parse("P > 1 ? i32 : i64").unwrap(),
-            parse("IF P > 1 THEN i32 ELSE i64").unwrap()
-        );
+    fn integer_conditional_conditions_must_be_boolean() {
+        for source in ["1 ? 2 : 3", "i32 ? 2 : 3", "(P + 1) ? 2 : 3"] {
+            assert!(
+                matches!(
+                    parse_integer_parameter(source),
+                    Err(TypeParseError::ExpectedBoolean(_))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_integer_conditional_syntaxes_produce_the_same_nodes() {
         assert_eq!(
             parse_integer_parameter("P > 1 ? 2 : 3").unwrap(),
             parse_integer_parameter("IF P > 1 THEN 2 ELSE 3").unwrap()
+        );
+    }
+
+    #[test]
+    fn type_conditional_conditions_must_be_boolean() {
+        for source in ["1 ? i32 : i64", "i32 ? i32 : i64", "(P + 1) ? i32 : i64"] {
+            assert!(
+                matches!(
+                    parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::ExpectedBoolean(_)
+                    ))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn type_conditionals_require_type_branches() {
+        for source in [
+            "P > 1 ? i32 : 2",
+            "P > 1 ? 2 : i64",
+            "list<P > 1 ? i32 : 2>",
+        ] {
+            assert!(
+                matches!(
+                    parse(source),
+                    Err(ExtensionTypeError::ParseType(TypeParseError::ExpectedType(
+                        _
+                    )))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_type_conditional_syntaxes_produce_the_same_nodes() {
+        assert_eq!(
+            parse("P > 1 ? i32 : i64").unwrap(),
+            parse("IF P > 1 THEN i32 ELSE i64").unwrap()
         );
     }
 

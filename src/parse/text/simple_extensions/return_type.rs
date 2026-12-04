@@ -112,6 +112,25 @@ mod tests {
     }
 
     #[test]
+    fn integer_conditional_returns_roundtrip() {
+        for source in [
+            "varchar<(P >= 1 AND P <= 10) ? P : 10>",
+            "varchar<(!(P = 1) OR P != 2) ? 1 : 2>",
+            "varchar<IF P < 1 THEN 1 ELSE P>",
+            "varchar<((P > 1) ? Q > 2 : Q < 3) ? 1 : 2>",
+            "u!box<(P > 1) ? 2 : 3>",
+        ] {
+            let parsed =
+                ReturnType::parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(
+                ReturnType::parse(&parsed.to_string()).unwrap(),
+                parsed,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn type_conditionals_preserve_both_branches_without_evaluation() {
         let parsed = ReturnType::parse("P > 10 ? i64 : i32").unwrap();
         let return_type = &parsed.return_type;
@@ -141,12 +160,7 @@ mod tests {
             "map<string, (P > 1) ? list<i32> : list<i64>>",
             "func<i32 -> (P > 1) ? i32 : i64>",
             "P > 1 ? (Q > 2 ? i32 : i64) : fp64",
-            "varchar<(P >= 1 AND P <= 10) ? P : 10>",
-            "varchar<(!(P = 1) OR P != 2) ? 1 : 2>",
-            "varchar<IF P < 1 THEN 1 ELSE P>",
-            "varchar<((P > 1) ? Q > 2 : Q < 3) ? 1 : 2>",
             "P = 10\nlist<(P > 1) ? i32 : i64>",
-            "u!box<(P > 1) ? 2 : 3>",
             "u!box<(P > 1) ? i32 : i64>",
         ] {
             let parsed =
