@@ -26,7 +26,7 @@ use antlr4rust::{InputStream, TidExt};
 use substrait_antlr::substrait_type::substraittypeparser::{self as tokens, *};
 use substrait_antlr::substrait_type::{SubstraitTypeLexer, SubstraitTypeParser};
 
-use super::boolean_expr::{BooleanExpr, BooleanOp, ComparisonOp};
+use super::boolean_expr::{BooleanExpr, ComparisonOp};
 use super::return_type::{Assignment, AssignmentValue, ReturnType};
 use super::types::{
     BinaryOp, CustomType, ExtensionTypeError, IntegerParameter, NumericFunction, Type, TypeKind,
@@ -564,24 +564,18 @@ impl<'a> TreeConverter<'a> {
                 &binary.right,
                 &**binary.op.as_ref().expect("equality has an operator"),
             ),
-            ExprContextAll::AndContext(binary) => Ok(BooleanExpr::Binary {
-                op: BooleanOp::And,
-                left: Box::new(
-                    self.boolean_expr(binary.left.as_ref().expect("AND has a left operand"))?,
-                ),
-                right: Box::new(
+            ExprContextAll::AndContext(binary) => Ok(BooleanExpr::And(
+                Box::new(self.boolean_expr(binary.left.as_ref().expect("AND has a left operand"))?),
+                Box::new(
                     self.boolean_expr(binary.right.as_ref().expect("AND has a right operand"))?,
                 ),
-            }),
-            ExprContextAll::OrContext(binary) => Ok(BooleanExpr::Binary {
-                op: BooleanOp::Or,
-                left: Box::new(
-                    self.boolean_expr(binary.left.as_ref().expect("OR has a left operand"))?,
-                ),
-                right: Box::new(
+            )),
+            ExprContextAll::OrContext(binary) => Ok(BooleanExpr::Or(
+                Box::new(self.boolean_expr(binary.left.as_ref().expect("OR has a left operand"))?),
+                Box::new(
                     self.boolean_expr(binary.right.as_ref().expect("OR has a right operand"))?,
                 ),
-            }),
+            )),
             ExprContextAll::TernaryContext(conditional) => self.boolean_conditional(
                 &conditional.ifExpr,
                 &conditional.thenExpr,
@@ -1760,17 +1754,15 @@ mod tests {
             TreeConverter { source }
                 .boolean_expr(&tree.expr().unwrap())
                 .unwrap(),
-            BooleanExpr::Binary {
-                op: BooleanOp::Or,
-                left: Box::new(BooleanExpr::Not(Box::new(BooleanExpr::Variable(
+            BooleanExpr::Or(
+                Box::new(BooleanExpr::Not(Box::new(BooleanExpr::Variable(
                     "P".into()
                 )))),
-                right: Box::new(BooleanExpr::Binary {
-                    op: BooleanOp::And,
-                    left: Box::new(BooleanExpr::Variable("Q".into())),
-                    right: Box::new(BooleanExpr::Variable("S".into())),
-                }),
-            }
+                Box::new(BooleanExpr::And(
+                    Box::new(BooleanExpr::Variable("Q".into())),
+                    Box::new(BooleanExpr::Variable("S".into())),
+                )),
+            )
         );
     }
 
