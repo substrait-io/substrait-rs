@@ -6,6 +6,7 @@ use std::{collections::HashSet, ops::Deref};
 
 use thiserror::Error;
 
+use super::types::{ExtensionTypeError, Type, parse_struct_type};
 use crate::{
     parse::{Context, Parse},
     text::simple_extensions,
@@ -27,6 +28,18 @@ pub enum ArgumentsItem {
 }
 
 impl ArgumentsItem {
+    /// The short name of this argument in a function signature.
+    ///
+    /// Enumeration arguments are `req`, type arguments are `type`, and value
+    /// arguments use the short name of their type.
+    pub fn short_name(&self) -> String {
+        match self {
+            ArgumentsItem::EnumArgument(_) => "req".to_string(),
+            ArgumentsItem::ValueArgument(value) => value.value().kind.short_name(),
+            ArgumentsItem::TypeArgument(_) => "type".to_string(),
+        }
+    }
+
     /// Parses an `Option<String>` field, rejecting it if an empty string is
     /// provided.
     #[inline]
@@ -88,6 +101,10 @@ pub enum ArgumentsItemError {
     /// Empty optional field.
     #[error("the optional field `{0}` is empty and should be removed")]
     EmptyOptionalField(String),
+
+    /// Invalid value argument type.
+    #[error("invalid argument type: {0}")]
+    InvalidType(#[from] ExtensionTypeError),
 }
 
 /// Arguments that support a fixed set of declared values as constant arguments.
@@ -239,9 +256,7 @@ pub struct ValueArg {
     description: Option<String>,
 
     /// A fully defined type or a type expression.
-    ///
-    /// TODO(#452): parse this to a typed representation once type variables are supported.
-    value: simple_extensions::Type,
+    value: Type,
 
     /// Whether this argument is required to be a constant for invocation. For
     /// example, in some system a regular expression pattern would only be
@@ -264,6 +279,13 @@ impl ValueArg {
         self.description.as_ref()
     }
 
+    /// Returns the type of this argument.
+    ///
+    /// See [`simple_extensions::ValueArg::value`].
+    pub fn value(&self) -> &Type {
+        &self.value
+    }
+
     /// Returns the constant of this argument.
     /// Defaults to `false` if the underlying value is `None`.
     ///
@@ -282,9 +304,17 @@ impl<C: Context> Parse<C> for simple_extensions::ValueArg {
         Ok(ValueArg {
             name: ArgumentsItem::parse_name(self.name)?,
             description: ArgumentsItem::parse_description(self.description)?,
-            value: self.value,
+            value: parse_value_type(self.value)?,
             constant: self.constant,
         })
+    }
+}
+
+/// Parse a value argument type, either a type string or an inline struct.
+fn parse_value_type(value: simple_extensions::Type) -> Result<Type, ExtensionTypeError> {
+    match value {
+        simple_extensions::Type::String(type_string) => Type::parse(&type_string),
+        simple_extensions::Type::Object(field_map) => parse_struct_type(field_map),
     }
 }
 
@@ -293,7 +323,7 @@ impl From<ValueArg> for simple_extensions::ValueArg {
         simple_extensions::ValueArg {
             name: value.name,
             description: value.description,
-            value: value.value,
+            value: value.value.into(),
             constant: value.constant,
         }
     }
@@ -320,10 +350,8 @@ pub struct TypeArg {
     /// Additional description for this argument.
     description: Option<String>,
 
-    /// A partially or completely parameterized type. E.g. `List<K>` or `K`.
-    ///
-    /// TODO(#452): parse this to a typed representation once type variables are supported.
-    type_: String,
+    /// A partially or completely parameterized type, e.g. `list<any1>` or `any1`.
+    type_: Type,
 }
 
 impl TypeArg {
@@ -340,6 +368,13 @@ impl TypeArg {
     pub fn description(&self) -> Option<&String> {
         self.description.as_ref()
     }
+
+    /// Returns the type of this argument.
+    ///
+    /// See [`simple_extensions::TypeArg::type_`].
+    pub fn type_(&self) -> &Type {
+        &self.type_
+    }
 }
 
 impl<C: Context> Parse<C> for simple_extensions::TypeArg {
@@ -351,7 +386,7 @@ impl<C: Context> Parse<C> for simple_extensions::TypeArg {
         Ok(TypeArg {
             name: ArgumentsItem::parse_name(self.name)?,
             description: ArgumentsItem::parse_description(self.description)?,
-            type_: self.type_,
+            type_: Type::parse(&self.type_)?,
         })
     }
 }
@@ -361,7 +396,7 @@ impl From<TypeArg> for simple_extensions::TypeArg {
         simple_extensions::TypeArg {
             name: value.name,
             description: value.description,
-            type_: value.type_,
+            type_: value.type_.to_string(),
         }
     }
 }
@@ -380,9 +415,11 @@ impl From<TypeArg> for ArgumentsItem {
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::TypeKind;
     use super::*;
     use crate::text::simple_extensions;
     use crate::{parse::Context, text};
+    use indexmap::IndexMap;
 
     /// A test context for parsing simple extensions. These extensions do not need any additional context,
     pub struct TestContext;
@@ -467,9 +504,7 @@ mod tests {
             }) => {
                 assert_eq!(name, Some("arg".to_string()));
                 assert_eq!(description, Some("desc".to_string()));
-                assert!(
-                    matches!(value, text::simple_extensions::Type::String(type_) if type_ == "i32")
-                );
+                assert_eq!(value, Type::parse("i32").unwrap());
                 assert_eq!(constant, Some(true));
             }
             _ => unreachable!(),
@@ -478,11 +513,70 @@ mod tests {
     }
 
     #[test]
+    fn parse_value_argument_with_invalid_type() {
+        let item = simple_extensions::ArgumentsItem::ValueArg(simple_extensions::ValueArg {
+            name: None,
+            description: None,
+            value: text::simple_extensions::Type::String("varchr<L1>".to_string()),
+            constant: None,
+        });
+        assert!(matches!(
+            item.parse(&mut TestContext),
+            Err(ArgumentsItemError::InvalidType(_))
+        ));
+    }
+
+    #[test]
+    fn parse_value_argument_with_struct_type() -> Result<(), ArgumentsItemError> {
+        let fields = IndexMap::from([
+            ("b".to_string(), serde_json::Value::from("any1")),
+            ("a".to_string(), serde_json::Value::from("i32?")),
+        ]);
+        let item = simple_extensions::ArgumentsItem::ValueArg(simple_extensions::ValueArg {
+            name: None,
+            description: None,
+            value: text::simple_extensions::Type::Object(fields),
+            constant: None,
+        });
+        let ArgumentsItem::ValueArgument(argument) = item.parse(&mut TestContext)? else {
+            unreachable!();
+        };
+        let TypeKind::NamedStruct { fields } = argument.value.kind else {
+            panic!("expected a struct type");
+        };
+        assert_eq!(
+            fields.into_iter().collect::<Vec<_>>(),
+            [
+                ("b".to_string(), Type::parse("any1").unwrap()),
+                ("a".to_string(), Type::parse("i32?").unwrap()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_value_argument_with_non_string_struct_field() {
+        let fields = IndexMap::from([("a".to_string(), serde_json::Value::from(1))]);
+        let item = simple_extensions::ArgumentsItem::ValueArg(simple_extensions::ValueArg {
+            name: None,
+            description: None,
+            value: text::simple_extensions::Type::Object(fields),
+            constant: None,
+        });
+        assert!(matches!(
+            item.parse(&mut TestContext),
+            Err(ArgumentsItemError::InvalidType(
+                ExtensionTypeError::InvalidFieldType(_)
+            ))
+        ));
+    }
+
+    #[test]
     fn parse_type_argument() -> Result<(), ArgumentsItemError> {
         let type_argument = simple_extensions::ArgumentsItem::TypeArg(simple_extensions::TypeArg {
             name: Some("arg".to_string()),
             description: Some("desc".to_string()),
-            type_: "".to_string(),
+            type_: "list<any1>".to_string(),
         });
         let item = type_argument.parse(&mut TestContext)?;
         match item {
@@ -493,11 +587,26 @@ mod tests {
             }) => {
                 assert_eq!(name, Some("arg".to_string()));
                 assert_eq!(description, Some("desc".to_string()));
-                assert_eq!(type_, "");
+                assert_eq!(type_, Type::parse("list<any1>").unwrap());
             }
             _ => unreachable!(),
         };
         Ok(())
+    }
+
+    #[test]
+    fn parse_type_argument_with_bare_name() {
+        let type_argument = simple_extensions::ArgumentsItem::TypeArg(simple_extensions::TypeArg {
+            name: None,
+            description: None,
+            type_: "K".to_string(),
+        });
+        assert!(matches!(
+            type_argument.parse(&mut TestContext),
+            Err(ArgumentsItemError::InvalidType(
+                ExtensionTypeError::UnknownTypeName { .. }
+            ))
+        ));
     }
 
     #[test]
@@ -517,7 +626,7 @@ mod tests {
             simple_extensions::ArgumentsItem::TypeArg(simple_extensions::TypeArg {
                 name: None,
                 description: None,
-                type_: "".to_string(),
+                type_: "any1".to_string(),
             }),
         ];
 
@@ -566,7 +675,7 @@ mod tests {
             simple_extensions::ArgumentsItem::TypeArg(simple_extensions::TypeArg {
                 name: Some("".to_string()),
                 description: None,
-                type_: "".to_string(),
+                type_: "any1".to_string(),
             }),
         ];
         for item in items {
@@ -591,7 +700,7 @@ mod tests {
             simple_extensions::ArgumentsItem::TypeArg(simple_extensions::TypeArg {
                 name: None,
                 description: Some("".to_string()),
-                type_: "".to_string(),
+                type_: "any1".to_string(),
             }),
         ];
         for item in items {
@@ -637,7 +746,7 @@ mod tests {
         let item: ArgumentsItem = ValueArg {
             name: Some("arg".to_string()),
             description: Some("desc".to_string()),
-            value: text::simple_extensions::Type::String("".to_string()),
+            value: Type::parse("varchar<L1>").unwrap(),
             constant: Some(true),
         }
         .into();
@@ -653,7 +762,7 @@ mod tests {
                 assert_eq!(name, Some("arg".to_string()));
                 assert_eq!(description, Some("desc".to_string()));
                 assert!(
-                    matches!(value, text::simple_extensions::Type::String(type_) if type_.is_empty())
+                    matches!(value, text::simple_extensions::Type::String(type_) if type_ == "varchar<L1>")
                 );
                 assert_eq!(constant, Some(true));
             }
@@ -666,7 +775,7 @@ mod tests {
         let item: ArgumentsItem = TypeArg {
             name: Some("arg".to_string()),
             description: Some("desc".to_string()),
-            type_: "".to_string(),
+            type_: Type::parse("list<any1>").unwrap(),
         }
         .into();
 
@@ -679,7 +788,7 @@ mod tests {
             }) => {
                 assert_eq!(name, Some("arg".to_string()));
                 assert_eq!(description, Some("desc".to_string()));
-                assert_eq!(type_, "");
+                assert_eq!(type_, "list<any1>");
             }
             _ => unreachable!(),
         }

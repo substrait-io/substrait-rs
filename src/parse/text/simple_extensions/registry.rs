@@ -77,12 +77,25 @@ impl Registry {
         self.get_extension(urn)?.get_type(name)
     }
 
-    /// Get a scalar function by URN and name.
-    ///
-    /// TODO: Add support for retrieving functions by their full signature shorthand
-    /// (e.g., "add:i32_i32").
-    pub fn get_scalar_function(&self, urn: &Urn, name: &str) -> Option<&super::ScalarFunction> {
-        self.get_extension(urn)?.get_scalar_function(name)
+    /// Get a scalar function implementation by URN and function signature,
+    /// such as `add:i32_i32`.
+    pub fn get_scalar_function(
+        &self,
+        urn: &Urn,
+        signature: &str,
+    ) -> Option<&super::ScalarFunctionVariant> {
+        self.get_extension(urn)?.get_scalar_function(signature)
+    }
+
+    /// Get an iterator over the implementations of a scalar function by URN and name.
+    pub fn scalar_function_overloads<'a>(
+        &'a self,
+        urn: &Urn,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a super::ScalarFunctionVariant> {
+        self.get_extension(urn)
+            .into_iter()
+            .flat_map(move |extension| extension.scalar_function_overloads(name))
     }
 }
 
@@ -90,7 +103,8 @@ impl Registry {
 mod tests {
     use super::{ExtensionFile, Registry};
     use crate::parse::text::simple_extensions::{
-        SimpleExtensionsError, scalar_functions::ScalarFunctionError, types::ExtensionTypeError,
+        SimpleExtensionsError, argument::ArgumentsItemError, scalar_functions::ScalarFunctionError,
+        types::ExtensionTypeError,
     };
     use crate::text::simple_extensions::{SimpleExtensions, SimpleExtensionsTypesItem};
     use crate::urn::Urn;
@@ -114,7 +128,9 @@ mod tests {
             scalar_functions: vec![],
             aggregate_functions: vec![],
             window_functions: vec![],
+            table_functions: vec![],
             dependencies: Default::default(),
+            description: None,
             metadata: Default::default(),
             type_variations: vec![],
             types,
@@ -225,7 +241,9 @@ mod tests {
             }],
             aggregate_functions: vec![],
             window_functions: vec![],
+            table_functions: vec![],
             dependencies: Default::default(),
+            description: None,
             metadata: Default::default(),
             type_variations: vec![],
             types: vec![],
@@ -280,7 +298,9 @@ mod tests {
             }],
             aggregate_functions: vec![],
             window_functions: vec![],
+            table_functions: vec![],
             dependencies: Default::default(),
+            description: None,
             metadata: Default::default(),
             type_variations: vec![],
             types: defined_types
@@ -345,7 +365,10 @@ mod tests {
         let urn = Urn::from_str("extension:io.substrait:functions_comparison").unwrap();
         for name in ["coalesce", "nullif"] {
             assert!(
-                registry.get_scalar_function(&urn, name).is_some(),
+                registry
+                    .scalar_function_overloads(&urn, name)
+                    .next()
+                    .is_some(),
                 "{name} should not be skipped because of its variable return type"
             );
         }
@@ -369,9 +392,12 @@ scalar_functions:
             let file = ExtensionFile::read_from_str(yaml).unwrap();
             let urn = file.urn().clone();
             let registry = Registry::new(vec![file]).unwrap();
-            let function = registry.get_scalar_function(&urn, "identity").unwrap();
+            let function = registry
+                .scalar_function_overloads(&urn, "identity")
+                .next()
+                .unwrap();
             assert_eq!(
-                function.impls[0].return_type,
+                function.return_type,
                 Type {
                     kind: TypeKind::Variable { id },
                     nullable
@@ -379,7 +405,7 @@ scalar_functions:
                 .into()
             );
 
-            let ArgumentsItem::ValueArgument(argument) = function.impls[0].args[0].clone() else {
+            let ArgumentsItem::ValueArgument(argument) = function.args[0].clone() else {
                 panic!("expected value argument");
             };
             let raw: crate::text::simple_extensions::ValueArg = argument.into();
@@ -397,7 +423,10 @@ scalar_functions:
         let urn = Urn::from_str("extension:io.substrait:functions_string").unwrap();
         for name in ["lower", "upper"] {
             assert!(
-                registry.get_scalar_function(&urn, name).is_some(),
+                registry
+                    .scalar_function_overloads(&urn, name)
+                    .next()
+                    .is_some(),
                 "{name} should not be skipped because of its named numeric parameters"
             );
         }
@@ -418,9 +447,12 @@ scalar_functions:
         let file = ExtensionFile::read_from_str(yaml).unwrap();
         let urn = file.urn().clone();
         let registry = Registry::new(vec![file]).unwrap();
-        let function = registry.get_scalar_function(&urn, "upper").unwrap();
+        let function = registry
+            .scalar_function_overloads(&urn, "upper")
+            .next()
+            .unwrap();
         assert_eq!(
-            function.impls[0].return_type,
+            function.return_type,
             Type::new(
                 TypeKind::VarChar {
                     length: IntegerParameter::Variable("L".to_string()),
@@ -451,10 +483,11 @@ scalar_functions:
             let urn = file.urn().clone();
             let registry = Registry::new(vec![file]).unwrap();
             let function = registry
-                .get_scalar_function(&urn, "decimal_identity")
+                .scalar_function_overloads(&urn, "decimal_identity")
+                .next()
                 .unwrap();
             assert_eq!(
-                function.impls[0].return_type,
+                function.return_type,
                 Type::new(
                     TypeKind::Decimal {
                         precision: IntegerParameter::Variable(name.to_string()),
@@ -476,10 +509,10 @@ scalar_functions:
         let registry = Registry::from_core_extensions();
         let urn = Urn::from_str("extension:io.substrait:functions_string").unwrap();
         let function = registry
-            .get_scalar_function(&urn, "regexp_match_substring_all")
+            .get_scalar_function(&urn, "regexp_match_substring_all:vchar_vchar_i64_i64")
             .expect("regexp_match_substring_all should not be skipped because it returns List<varchar<L1>>");
         assert_eq!(
-            function.impls[0].return_type,
+            function.return_type,
             Type::list(
                 Type::new(
                     TypeKind::VarChar {
@@ -510,10 +543,11 @@ scalar_functions:
         let urn = file.urn().clone();
         let registry = Registry::new(vec![file]).unwrap();
         let function = registry
-            .get_scalar_function(&urn, "transform_values")
+            .scalar_function_overloads(&urn, "transform_values")
+            .next()
             .unwrap();
         assert_eq!(
-            function.impls[0].return_type,
+            function.return_type,
             Type::new(
                 TypeKind::Func {
                     parameters: vec![Type::new(TypeKind::Variable { id: 1 }, false)],
@@ -541,12 +575,15 @@ scalar_functions:
         let file = ExtensionFile::read_from_str(yaml).unwrap();
         let urn = file.urn().clone();
         let registry = Registry::new(vec![file]).unwrap();
-        let function = registry.get_scalar_function(&urn, "wrap_field").unwrap();
+        let function = registry
+            .scalar_function_overloads(&urn, "wrap_field")
+            .next()
+            .unwrap();
         assert_eq!(
-            function.impls[0].return_type,
+            function.return_type,
             Type::list(Type::new(TypeKind::Variable { id: 1 }, false), false).into()
         );
-        let ArgumentsItem::ValueArgument(argument) = function.impls[0].args[0].clone() else {
+        let ArgumentsItem::ValueArgument(argument) = function.args[0].clone() else {
             panic!("expected value argument");
         };
         let argument: raw::ValueArg = argument.into();
@@ -574,8 +611,150 @@ scalar_functions:
     }
 
     #[test]
+    fn test_get_scalar_function_by_signature() {
+        let yaml = r#"urn: extension:example.com:signatures
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - options: [FIRST, SECOND]
+          - type: any1
+          - value: decimal?<P1, S1>
+          - value: {field: i32}
+        return: i32
+      - args:
+          - value: varchar<L1>
+        variadic:
+          min: 1
+        return: i64
+      - return: boolean
+"#;
+        let file = ExtensionFile::read_from_str(yaml).unwrap();
+        let urn = file.urn().clone();
+        let registry = Registry::new(vec![file]).unwrap();
+        let return_type = |signature| {
+            registry
+                .get_scalar_function(&urn, signature)
+                .map(|function| function.return_type.to_string())
+        };
+
+        assert_eq!(
+            return_type("example:req_type_dec_struct").as_deref(),
+            Some("i32")
+        );
+        assert_eq!(return_type("example:vchar").as_deref(), Some("i64"));
+        assert_eq!(return_type("example:").as_deref(), Some("boolean"));
+        assert_eq!(return_type("example"), None);
+        assert_eq!(return_type("example:vchar_vchar"), None);
+        assert_eq!(return_type("missing:vchar"), None);
+        assert_eq!(
+            registry.scalar_function_overloads(&urn, "example").count(),
+            3
+        );
+    }
+
+    #[test]
+    fn test_duplicate_scalar_function_signatures_are_rejected() {
+        let same_function = r#"urn: extension:example.com:duplicates
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: varchar<L1>
+        return: i32
+      - args:
+          - value: varchar<10>
+        return: i64
+"#;
+        let repeated_name = r#"urn: extension:example.com:duplicates
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: i32
+        return: i32
+  - name: example
+    impls:
+      - args:
+          - value: i32?
+        return: i32
+"#;
+        for yaml in [same_function, repeated_name] {
+            assert!(matches!(
+                ExtensionFile::read_from_str(yaml),
+                Err(SimpleExtensionsError::DuplicateFunctionSignature { signature })
+                    if signature == "example:vchar" || signature == "example:i32"
+            ));
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn test_core_scalar_function_signatures() {
+        let registry = Registry::from_core_extensions();
+        for (urn, signature) in [
+            ("functions_arithmetic", "add:i32_i32"),
+            ("functions_string", "concat:vchar"),
+            ("functions_datetime", "extract:req_pts"),
+            ("functions_geometry", "make_line:u!geometry_u!geometry"),
+        ] {
+            let urn = Urn::from_str(&format!("extension:io.substrait:{urn}")).unwrap();
+            assert!(
+                registry.get_scalar_function(&urn, signature).is_some(),
+                "{signature}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_missing_argument_type_reference() {
+        for argument in [
+            "value: u!missing",
+            "value: list<u!missing>",
+            "value: {field: u!missing}",
+            "type: u!missing",
+        ] {
+            let yaml = format!(
+                r#"urn: extension:example.com:missing_argument
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - {argument}
+        return: i32
+"#
+            );
+            assert!(
+                matches!(
+                    ExtensionFile::read_from_str(&yaml),
+                    Err(SimpleExtensionsError::UnresolvedTypeReference { type_name }) if type_name == "missing"
+                ),
+                "{argument}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_argument_type_is_reported() {
+        let yaml = r#"urn: extension:example.com:invalid_argument
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: varchr<L1>
+        return: i32
+"#;
+        assert!(matches!(
+            ExtensionFile::read_from_str(yaml),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::ArgumentError(ArgumentsItemError::InvalidType(_))
+            ))
+        ));
+    }
+
+    #[test]
     fn invalid_return_parameter_is_reported_even_with_a_valid_overload() {
-        use super::super::type_ast::TypeParseError;
+        use super::super::type_parser::TypeParseError;
 
         for return_type in ["varchar<i32>", "list<1>", "decimal<P = 2, S>"] {
             let yaml = format!(
@@ -618,7 +797,8 @@ scalar_functions:
             let file = ExtensionFile::create(raw).unwrap();
             assert!(
                 file.extension()
-                    .get_scalar_function("unsupported")
+                    .scalar_function_overloads("unsupported")
+                    .next()
                     .is_none()
             );
         }
@@ -659,7 +839,8 @@ scalar_functions:
             let file = ExtensionFile::create(raw).unwrap();
             assert!(
                 file.extension()
-                    .get_scalar_function("conditional")
+                    .scalar_function_overloads("conditional")
+                    .next()
                     .is_some()
             );
         }
@@ -675,8 +856,12 @@ scalar_functions:
             vec![],
         );
         let file = ExtensionFile::create(raw).unwrap();
-        let function = file.extension().get_scalar_function("append").unwrap();
-        assert_eq!(function.impls[0].return_type.to_string(), source);
+        let function = file
+            .extension()
+            .scalar_function_overloads("append")
+            .next()
+            .unwrap();
+        assert_eq!(function.return_type.to_string(), source);
     }
 
     #[test]
@@ -693,15 +878,86 @@ scalar_functions:
                 vec![],
             );
             let file = ExtensionFile::create(raw).unwrap();
-            let function = file.extension().get_scalar_function("arithmetic").unwrap();
-            assert_eq!(function.impls.len(), 1);
-            assert_eq!(function.impls[0].return_type.to_string(), return_type);
+            let function = file
+                .extension()
+                .scalar_function_overloads("arithmetic")
+                .next()
+                .unwrap();
+            assert_eq!(function.return_type.to_string(), return_type);
         }
     }
 
     #[test]
+    fn integer_parameter_requires_an_argument_name() {
+        use super::super::type_parser::TypeParseError;
+        use super::super::{IntegerParameter, ReturnType, Type, TypeKind};
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:argument_reference",
+            "argument_reference",
+            "varchar<integer_parameter(length)>",
+            vec![],
+        );
+        let file = ExtensionFile::create(raw).unwrap();
+        let function = file
+            .extension()
+            .scalar_function_overloads("argument_reference")
+            .next()
+            .unwrap();
+        assert_eq!(
+            function.return_type,
+            ReturnType {
+                assignments: vec![],
+                return_type: Type::new(
+                    TypeKind::VarChar {
+                        length: IntegerParameter::ValueArgumentReference {
+                            name: "length".into()
+                        },
+                    },
+                    false,
+                ),
+            },
+        );
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:invalid_argument_reference",
+            "invalid_argument_reference",
+            "varchar<integer_parameter(3)>",
+            vec![],
+        );
+        assert!(matches!(
+            ExtensionFile::create(raw),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::TypeParseError(TypeParseError::ExpectedArgumentName(_))
+            ))
+        ));
+    }
+
+    #[test]
+    fn incorrect_numeric_call_argument_counts_are_reported() {
+        use super::super::type_parser::TypeParseError;
+
+        let raw = extension_with_custom_type_reference(
+            "extension:example.com:invalid_call",
+            "invalid_call",
+            "varchar<min(L)>",
+            vec![],
+        );
+        assert!(matches!(
+            ExtensionFile::create(raw),
+            Err(SimpleExtensionsError::ScalarFunctionError(
+                ScalarFunctionError::TypeParseError(TypeParseError::InvalidArgumentCount {
+                    function,
+                    expected: 2,
+                    actual: 1,
+                })
+            )) if function == "min"
+        ));
+    }
+
+    #[test]
     fn malformed_addition_returns_are_reported() {
-        use super::super::type_ast::TypeParseError;
+        use super::super::type_parser::TypeParseError;
 
         let raw = extension_with_custom_type_reference(
             "extension:example.com:malformed",
@@ -733,7 +989,8 @@ scalar_functions:
         let file = ExtensionFile::read_from_str(yaml).unwrap();
         let function = file
             .extension()
-            .get_scalar_function("append_space")
+            .scalar_function_overloads("append_space")
+            .next()
             .unwrap();
         let expected = Type::new(
             TypeKind::VarChar {
@@ -746,8 +1003,7 @@ scalar_functions:
             false,
         );
 
-        assert_eq!(function.impls.len(), 1);
-        assert_eq!(function.impls[0].return_type, expected.into());
+        assert_eq!(function.return_type, expected.into());
     }
 
     #[test]
@@ -764,13 +1020,47 @@ scalar_functions:
     }
 
     #[test]
+    fn nullable_type_assignments_do_not_discard_supported_functions() {
+        for return_type in ["T = point?\nlist<T>", "T = (point?)\nlist<T>"] {
+            let mut raw = extension_with_custom_type_reference(
+                "extension:example.com:unsupported",
+                "unsupported",
+                return_type,
+                vec![],
+            );
+            let mut supported = raw.scalar_functions[0].clone();
+            supported.name = "supported".into();
+            supported.impls[0].return_ = crate::text::simple_extensions::ReturnValue(
+                crate::text::simple_extensions::Type::String("i32".into()),
+            );
+            raw.scalar_functions.push(supported);
+
+            let file = ExtensionFile::create(raw).unwrap();
+            assert!(
+                file.extension()
+                    .scalar_function_overloads("unsupported")
+                    .next()
+                    .is_none(),
+                "{return_type}"
+            );
+            assert!(
+                file.extension()
+                    .scalar_function_overloads("supported")
+                    .next()
+                    .is_some(),
+                "{return_type}"
+            );
+        }
+    }
+
+    #[test]
     fn unsupported_derivations_do_not_discard_supported_functions() {
         for return_type in [
             "T = i32\nlist<T>",
-            "T = point?\nlist<T>",
-            "T = (point?)\nlist<T>",
             "T = 1 > 0 ? i32 : i64\nlist<T>",
             "T = 1 > 0 ? (1 > 0 ? i32 : i64) : i64\nlist<T>",
+            "T = IF 1 > 0 THEN i32 ELSE i64\nlist<T>",
+            "T = IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64\nlist<T>",
             "is_wide = P > 18\ndecimal<18, 0>",
         ] {
             let mut raw = extension_with_custom_type_reference(
@@ -789,12 +1079,16 @@ scalar_functions:
             let file = ExtensionFile::create(raw).unwrap();
             assert!(
                 file.extension()
-                    .get_scalar_function("unsupported")
+                    .scalar_function_overloads("unsupported")
+                    .next()
                     .is_none(),
                 "{return_type}"
             );
             assert!(
-                file.extension().get_scalar_function("supported").is_some(),
+                file.extension()
+                    .scalar_function_overloads("supported")
+                    .next()
+                    .is_some(),
                 "{return_type}"
             );
         }
@@ -814,15 +1108,15 @@ scalar_functions:
             vec![],
         );
         let file = ExtensionFile::create(raw).unwrap();
-        let function = file.extension().get_scalar_function("derive").unwrap();
-        assert_eq!(function.impls.len(), 1);
-        let ReturnType::Derivation {
+        let function = file
+            .extension()
+            .scalar_function_overloads("derive")
+            .next()
+            .unwrap();
+        let ReturnType {
             assignments,
             return_type,
-        } = &function.impls[0].return_type
-        else {
-            panic!("expected a return derivation");
-        };
+        } = &function.return_type;
         let precision = IntegerParameter::Call {
             function: NumericFunction::Min,
             arguments: vec![
@@ -852,7 +1146,7 @@ scalar_functions:
     #[cfg(feature = "extensions")]
     #[test]
     fn test_core_scalar_declarations_parse_without_skipping() {
-        use super::super::{ReturnType, Type, TypeExpr};
+        use super::super::{ReturnType, Type};
         use crate::text::simple_extensions::{ArgumentsItem, Type as RawType};
         use std::collections::HashMap;
 
@@ -881,8 +1175,7 @@ scalar_functions:
                             ArgumentsItem::TypeArg(argument) => &argument.type_,
                             ArgumentsItem::EnumerationArg(_) => continue,
                         };
-                        let expression = TypeExpr::parse(source).unwrap();
-                        Type::try_from(expression).unwrap_or_else(|error| {
+                        Type::parse(source).unwrap_or_else(|error| {
                             panic!("{urn}/{} argument: {error}", function.name)
                         });
                     }
@@ -890,12 +1183,15 @@ scalar_functions:
             }
             assert_eq!(
                 file.extension().scalar_functions().count(),
-                expected_counts.len(),
+                expected_counts.values().sum::<usize>(),
                 "{urn}"
             );
             for (name, expected) in expected_counts {
-                let function = file.extension().get_scalar_function(name).unwrap();
-                assert_eq!(function.impls.len(), expected, "{urn}/{name}");
+                assert_eq!(
+                    file.extension().scalar_function_overloads(name).count(),
+                    expected,
+                    "{urn}/{name}"
+                );
             }
         }
     }
@@ -905,7 +1201,7 @@ scalar_functions:
     fn test_scalar_function_parses_completely() {
         use super::super::{
             argument::ArgumentsItem,
-            scalar_functions::{Impl, NullabilityHandling, Options},
+            scalar_functions::{NullabilityHandling, Options, ScalarFunctionVariant},
             types::*,
         };
         use crate::parse::Parse;
@@ -917,20 +1213,13 @@ scalar_functions:
             Urn::from_str("extension:io.substrait:functions_arithmetic").unwrap();
 
         let add = registry
-            .get_scalar_function(&functions_arithmetic_urn, "add")
-            .expect("add function should exist");
+            .get_scalar_function(&functions_arithmetic_urn, "add:i8_i8")
+            .expect("add:i8_i8 should exist");
 
-        // Verify function-level metadata
-        assert_eq!(add.name, "add");
-        assert_eq!(add.description, Some("Add two values.".to_string()));
-        assert!(
-            !add.impls.is_empty(),
-            "add should have at least one implementation"
-        );
-
-        // Create the expected first implementation (i8 + i8 -> i8)
         let mut ctx = super::super::extensions::TypeContext::default();
-        let expected_impl = Impl {
+        let expected = ScalarFunctionVariant {
+            name: "add".to_string(),
+            description: Some("Add two values.".to_string()),
             args: vec![
                 ArgumentsItem::ValueArgument(
                     simple_extensions::ValueArg {
@@ -973,6 +1262,6 @@ scalar_functions:
             implementation: HashMap::new(),
         };
 
-        assert_eq!(&add.impls[0], &expected_impl);
+        assert_eq!(add, &expected);
     }
 }
