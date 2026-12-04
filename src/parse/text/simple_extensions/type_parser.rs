@@ -365,7 +365,15 @@ impl<'a> TreeConverter<'a> {
                     self.source.to_string(),
                 ))
             }
-            _ => self.integer_expr(expr).map(AssignmentValue::Integer),
+            _ => self
+                .integer_expr(expr)
+                .map(AssignmentValue::Integer)
+                .map_err(|error| match error {
+                    TypeParseError::ExpectedInteger(_) if self.boolean_expr(expr).is_ok() => {
+                        TypeParseError::UnsupportedNumericExpression(self.source.to_string())
+                    }
+                    error => error,
+                }),
         }
     }
 
@@ -985,6 +993,44 @@ mod tests {
                 ),
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn boolean_values_in_integer_assignments_are_errors() {
+        for source in [
+            "P = (Q = 1) + 1\nvarchar<P>",
+            "P = min(Q = 1, 2)\nvarchar<P>",
+            "P = Q > 0 ? R = 1 : 2\nvarchar<P>",
+            "P = IF Q > 0 THEN R = 1 ELSE 2\nvarchar<P>",
+        ] {
+            assert!(
+                matches!(
+                    ReturnType::parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::ExpectedInteger(_)
+                    ))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn integer_conditional_assignments_remain_supported() {
+        for expression in [
+            "P > 0 ? Q : R",
+            "IF P > 0 THEN Q ELSE R",
+            "P > 0 ? 1 : 2",
+            "IF P > 0 THEN 1 ELSE 2",
+        ] {
+            let source = format!("L = {expression}\nvarchar<L>");
+            let parsed = ReturnType::parse(&source).unwrap();
+            assert!(matches!(
+                parsed.assignments[0].value,
+                AssignmentValue::Integer(IntegerParameter::Conditional { .. })
+            ));
+            assert_eq!(ReturnType::parse(&parsed.to_string()).unwrap(), parsed);
         }
     }
 
