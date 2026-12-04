@@ -13,15 +13,10 @@ pub enum BooleanExpr {
     Variable(String),
     /// Boolean negation.
     Not(Box<Self>),
-    /// A conjunction or disjunction.
-    Binary {
-        /// The logical operator.
-        op: BooleanOp,
-        /// The left boolean operand.
-        left: Box<Self>,
-        /// The right boolean operand.
-        right: Box<Self>,
-    },
+    /// A conjunction of two boolean operands.
+    And(Box<Self>, Box<Self>),
+    /// A disjunction of two boolean operands.
+    Or(Box<Self>, Box<Self>),
     /// A comparison of two integers.
     Compare {
         /// The comparison operator.
@@ -42,15 +37,6 @@ pub enum BooleanExpr {
     },
 }
 
-/// A boolean binary operator.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BooleanOp {
-    /// Conjunction.
-    And,
-    /// Disjunction.
-    Or,
-}
-
 /// A comparison of integer expressions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComparisonOp {
@@ -66,15 +52,6 @@ pub enum ComparisonOp {
     Equal,
     /// Not equal.
     NotEqual,
-}
-
-impl fmt::Display for BooleanOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::And => "AND",
-            Self::Or => "OR",
-        })
-    }
 }
 
 impl fmt::Display for ComparisonOp {
@@ -95,7 +72,8 @@ impl fmt::Display for BooleanExpr {
         match self {
             Self::Variable(name) => f.write_str(name),
             Self::Not(operand) => write!(f, "!({operand})"),
-            Self::Binary { op, left, right } => write!(f, "({left}) {op} ({right})"),
+            Self::And(left, right) => write!(f, "({left}) AND ({right})"),
+            Self::Or(left, right) => write!(f, "({left}) OR ({right})"),
             Self::Compare { op, left, right } => write!(f, "({left}) {op} ({right})"),
             Self::Conditional {
                 condition,

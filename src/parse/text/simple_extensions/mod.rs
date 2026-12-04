@@ -26,7 +26,7 @@ mod scalar_functions;
 mod type_parser;
 mod types;
 
-pub use boolean_expr::{BooleanExpr, BooleanOp, ComparisonOp};
+pub use boolean_expr::{BooleanExpr, ComparisonOp};
 pub use extensions::SimpleExtensions;
 pub use file::ExtensionFile;
 pub use registry::Registry;
