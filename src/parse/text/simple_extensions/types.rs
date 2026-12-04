@@ -2,14 +2,13 @@
 
 //! Owned type expressions used by the extension registry.
 
-use super::TypeExpr;
 use super::argument::{
     EnumOptions as ParsedEnumOptions, EnumOptionsError as ParsedEnumOptionsError,
 };
+use super::boolean_expr::BooleanExpr;
 use super::extensions::TypeContext;
-use super::type_ast::TypeExprParam;
+use super::type_parser::TypeParseError;
 use crate::parse::Parse;
-use crate::parse::text::simple_extensions::type_ast::TypeParseError;
 use crate::text::simple_extensions::{
     EnumOptions as RawEnumOptions, SimpleExtensionsTypesItem, Type as RawType, TypeParamDefs,
     TypeParamDefsItem, TypeParamDefsItemType,
@@ -196,6 +195,43 @@ impl TypeKind {
             )
     }
 
+    /// The short name of this type in a function signature, such as `vchar` for
+    /// `varchar<L1>` or `any` for `any1`.
+    ///
+    /// See <https://substrait.io/extensions/#type-short-names>.
+    pub fn short_name(&self) -> String {
+        let short_name = match self {
+            TypeKind::Boolean => "bool",
+            TypeKind::I8 => "i8",
+            TypeKind::I16 => "i16",
+            TypeKind::I32 => "i32",
+            TypeKind::I64 => "i64",
+            TypeKind::Fp32 => "fp32",
+            TypeKind::Fp64 => "fp64",
+            TypeKind::String => "str",
+            TypeKind::Binary => "vbin",
+            TypeKind::Date => "date",
+            TypeKind::IntervalYear => "iyear",
+            TypeKind::Uuid => "uuid",
+            TypeKind::FixedChar { .. } => "fchar",
+            TypeKind::VarChar { .. } => "vchar",
+            TypeKind::FixedBinary { .. } => "fbin",
+            TypeKind::Decimal { .. } => "dec",
+            TypeKind::PrecisionTime { .. } => "pt",
+            TypeKind::PrecisionTimestamp { .. } => "pts",
+            TypeKind::PrecisionTimestampTz { .. } => "ptstz",
+            TypeKind::IntervalDay { .. } => "iday",
+            TypeKind::IntervalCompound { .. } => "icompound",
+            TypeKind::Extension { name, .. } => return format!("u!{name}"),
+            TypeKind::List(_) => "list",
+            TypeKind::Map { .. } => "map",
+            TypeKind::Struct(_) | TypeKind::NamedStruct { .. } => "struct",
+            TypeKind::Func { .. } => "func",
+            TypeKind::Any | TypeKind::Variable { .. } => "any",
+        };
+        short_name.to_string()
+    }
+
     fn fmt_with_nullability(&self, f: &mut fmt::Formatter<'_>, nullable: bool) -> fmt::Result {
         let nullability = if nullable { "?" } else { "" };
         let name = match self {
@@ -355,6 +391,15 @@ pub enum IntegerParameter {
         /// The right operand.
         right: Box<Self>,
     },
+    /// A ternary conditional, retained without selecting a branch.
+    Conditional {
+        /// The condition to test when evaluating the derivation.
+        condition: Box<BooleanExpr>,
+        /// The value when the condition is true.
+        then_value: Box<Self>,
+        /// The value when the condition is false.
+        else_value: Box<Self>,
+    },
     /// A supported numeric function call, retained without evaluation.
     Call {
         /// The numeric function being called.
@@ -374,6 +419,7 @@ impl IntegerParameter {
 impl IntegerParameter {
     fn precedence(&self) -> u8 {
         match self {
+            Self::Conditional { .. } => 1,
             Self::BinaryExpression { op, .. } => op.precedence(),
             _ => 5,
         }
@@ -406,6 +452,15 @@ impl IntegerParameter {
                 left.fmt_with_precedence(f, precedence)?;
                 write!(f, " {op} ")?;
                 right.fmt_with_precedence(f, precedence + 1)
+            }
+            Self::Conditional {
+                condition,
+                then_value,
+                else_value,
+            } => {
+                write!(f, "({condition})")?;
+                write!(f, " ? {then_value} : ")?;
+                else_value.fmt_with_precedence(f, precedence + 1)
             }
         }?;
         if needs_parentheses {
@@ -456,7 +511,7 @@ impl fmt::Display for TypeParameter {
 }
 
 /// Parse a primitive (no type parameters) builtin type name
-fn primitive_builtin(lower_name: &str) -> Option<TypeKind> {
+pub(super) fn primitive_builtin(lower_name: &str) -> Option<TypeKind> {
     match lower_name {
         "bool" | "boolean" => Some(TypeKind::Boolean),
         "i8" => Some(TypeKind::I8),
@@ -895,42 +950,15 @@ impl Parse<TypeContext> for RawType {
     fn parse(self, ctx: &mut TypeContext) -> Result<Self::Parsed, Self::Error> {
         match self {
             RawType::String(type_string) => {
-                let parsed_type = TypeExpr::parse(&type_string)?;
+                let parsed_type = expect_concrete_type(Type::parse(&type_string)?)?;
                 let mut link = |name: &str| ctx.linked(name);
                 parsed_type.visit_references(&mut link);
-                expect_concrete_type(parsed_type)
+                Ok(parsed_type)
             }
             RawType::Object(field_map) => {
-                // Type structure in Substrait must preserve field order (see
-                // substrait-io/substrait#915). The typify generation uses
-                // IndexMap to retain the YAML order so that the order of the
-                // fields in the structure matches that of the extensions file.
-                let mut fields = IndexMap::new();
-
-                for (field_name, field_type_value) in field_map {
-                    let type_string = match field_type_value {
-                        serde_json::Value::String(s) => s,
-                        _ => {
-                            return Err(ExtensionTypeError::InvalidFieldType(
-                                "Struct field types must be strings".to_string(),
-                            ));
-                        }
-                    };
-
-                    let parsed_field_type = TypeExpr::parse(&type_string)?;
-                    let mut link = |name: &str| ctx.linked(name);
-                    parsed_field_type.visit_references(&mut link);
-                    let field_type = expect_concrete_type(parsed_field_type)?;
-
-                    if fields.insert(field_name.clone(), field_type).is_some() {
-                        return Err(ExtensionTypeError::DuplicateFieldName { field_name });
-                    }
-                }
-
-                Ok(Type {
-                    kind: TypeKind::NamedStruct { fields },
-                    nullable: false,
-                })
+                let structure = expect_concrete_type(parse_struct_type(field_map)?)?;
+                structure.visit_references(&mut |name| ctx.linked(name));
+                Ok(structure)
             }
         }
     }
@@ -951,6 +979,50 @@ pub struct Type {
 }
 
 impl Type {
+    /// Parse a type declaration, retaining variables and derivations without evaluation.
+    pub fn parse(source: &str) -> Result<Self, ExtensionTypeError> {
+        super::type_parser::parse(source)
+    }
+
+    /// Visit extension type references, including those nested in parameters.
+    pub fn visit_references(&self, on_ext: &mut impl FnMut(&str)) {
+        match &self.kind {
+            TypeKind::Extension { name, parameters } => {
+                on_ext(name);
+                for parameter in parameters {
+                    if let TypeParameter::Type(ty) = parameter {
+                        ty.visit_references(on_ext);
+                    }
+                }
+            }
+            TypeKind::List(element) => element.visit_references(on_ext),
+            TypeKind::Map { key, value } => {
+                key.visit_references(on_ext);
+                value.visit_references(on_ext);
+            }
+            TypeKind::Struct(fields) => {
+                for field in fields {
+                    field.visit_references(on_ext);
+                }
+            }
+            TypeKind::NamedStruct { fields } => {
+                for field in fields.values() {
+                    field.visit_references(on_ext);
+                }
+            }
+            TypeKind::Func {
+                parameters,
+                return_type,
+            } => {
+                for parameter in parameters {
+                    parameter.visit_references(on_ext);
+                }
+                return_type.visit_references(on_ext);
+            }
+            _ => {}
+        }
+    }
+
     /// Create a type expression with the given nullability.
     pub fn new(kind: TypeKind, nullable: bool) -> Type {
         Type { kind, nullable }
@@ -1080,47 +1152,22 @@ impl From<Type> for RawType {
     }
 }
 
-/// Parse an integer literal or parameter name for a built-in type.
-/// Validate literals against the supplied range.
-///
-/// - `type_name`: Type being validated (for error messages, e.g., "DECIMAL")
-/// - `index`: Parameter position (0-based, e.g., 0 for precision, 1 for scale);
-///   needed for error messages
-/// - `param`: The parameter to validate
-/// - `range`: Optional bounds to enforce (e.g., `Some(1..=38)` for precision)
-fn parse_integer_parameter(
+/// Validate a built-in numeric parameter, retaining symbolic expressions unchanged.
+pub(super) fn validate_integer_parameter(
     type_name: &str,
     index: usize,
-    param: &TypeExprParam<'_>,
+    parameter: IntegerParameter,
     range: Option<RangeInclusive<i32>>,
 ) -> Result<IntegerParameter, ExtensionTypeError> {
-    let value = match param {
-        TypeExprParam::Type(TypeExpr::Simple(name, parameters, false))
-            if parameters.is_empty()
-                && !TypeKind::is_name(name)
-                && !matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "any" | "func" | "list" | "map" | "struct" | "nstruct"
-                )
-                && CustomType::validate_name(name).is_ok() =>
-        {
-            return Ok(IntegerParameter::Variable(name.to_string()));
-        }
-        TypeExprParam::Integer(IntegerParameter::Literal(value)) => {
-            i32::try_from(*value).map_err(|_| ExtensionTypeError::InvalidParameterValue {
-                type_name: type_name.to_string(),
-                index,
-                value: *value,
-                expected: "an i32",
-            })
-        }
-        TypeExprParam::Integer(parameter) => return Ok(parameter.clone()),
-        _ => Err(ExtensionTypeError::InvalidParameterKind {
-            type_name: type_name.to_string(),
-            index,
-            expected: "an integer",
-        }),
-    }?;
+    let IntegerParameter::Literal(value) = parameter else {
+        return Ok(parameter);
+    };
+    let value = i32::try_from(value).map_err(|_| ExtensionTypeError::InvalidParameterValue {
+        type_name: type_name.to_string(),
+        index,
+        value,
+        expected: "an i32",
+    })?;
 
     if let Some(range) = range {
         if range.contains(&value) {
@@ -1137,244 +1184,53 @@ fn parse_integer_parameter(
     Ok(IntegerParameter::Literal(i64::from(value)))
 }
 
-/// Helper function - checks that param length matches expectations, returns
-/// error if not. Assumes a fixed number of expected parameters.
-fn expect_param_len(
-    type_name: &str,
-    params: &[TypeExprParam<'_>],
-    expected: usize,
-) -> Result<(), ExtensionTypeError> {
-    if params.len() != expected {
-        return Err(ExtensionTypeError::InvalidParameterCount {
-            type_name: type_name.to_string(),
-            expected,
-            actual: params.len(),
+/// Parse an inline struct such as `{x: i32, y: i32}`.
+pub(super) fn parse_struct_type(
+    field_map: IndexMap<String, serde_json::Value>,
+) -> Result<Type, ExtensionTypeError> {
+    // Type structure in Substrait must preserve field order (see
+    // substrait-io/substrait#915). The typify generation uses
+    // IndexMap to retain the YAML order so that the order of the
+    // fields in the structure matches that of the extensions file.
+    let mut fields = IndexMap::new();
+
+    for (field_name, field_type_value) in field_map {
+        let type_string = match field_type_value {
+            serde_json::Value::String(s) => s,
+            _ => {
+                return Err(ExtensionTypeError::InvalidFieldType(
+                    "Struct field types must be strings".to_string(),
+                ));
+            }
+        };
+
+        let field_type = Type::parse(&type_string)?;
+
+        if fields.insert(field_name.clone(), field_type).is_some() {
+            return Err(ExtensionTypeError::DuplicateFieldName { field_name });
+        }
+    }
+
+    Ok(Type {
+        kind: TypeKind::NamedStruct { fields },
+        nullable: false,
+    })
+}
+
+/// Require a concrete type for extension structures.
+fn expect_concrete_type(parsed: Type) -> Result<Type, ExtensionTypeError> {
+    if let TypeKind::Variable { id } = parsed.kind {
+        return Err(ExtensionTypeError::InvalidAnyTypeVariable {
+            id,
+            nullability: parsed.nullable,
         });
     }
-    Ok(())
-}
-
-/// Parse a concrete type with all parameters fully defined, without type variables
-/// or named numeric parameters.
-fn expect_concrete_type(expression: TypeExpr<'_>) -> Result<Type, ExtensionTypeError> {
-    match expression {
-        TypeExpr::TypeVariable(id, nullability) => {
-            Err(ExtensionTypeError::InvalidAnyTypeVariable { id, nullability })
-        }
-        expression => {
-            let parsed = Type::try_from(expression)?;
-            if parsed.is_concrete() {
-                Ok(parsed)
-            } else {
-                Err(ExtensionTypeError::ExpectedConcreteType {
-                    type_string: parsed.to_string(),
-                })
-            }
-        }
+    if !parsed.is_concrete() {
+        return Err(ExtensionTypeError::ExpectedConcreteType {
+            type_string: parsed.to_string(),
+        });
     }
-}
-
-/// Helper function - expect a type parameter, and return the [Type] if it is a [TypeExpr]
-/// or an error if not.
-fn expect_type_argument<'a>(
-    type_name: &str,
-    index: usize,
-    param: TypeExprParam<'a>,
-) -> Result<Type, ExtensionTypeError> {
-    match param {
-        TypeExprParam::Type(t) => Type::try_from(t),
-        TypeExprParam::Integer(_) => Err(ExtensionTypeError::InvalidParameterKind {
-            type_name: type_name.to_string(),
-            index,
-            expected: "a type",
-        }),
-    }
-}
-
-impl<'a> TryFrom<TypeExprParam<'a>> for TypeParameter {
-    type Error = ExtensionTypeError;
-
-    fn try_from(param: TypeExprParam<'a>) -> Result<Self, Self::Error> {
-        Ok(match param {
-            TypeExprParam::Integer(parameter) => TypeParameter::Integer(parameter),
-            TypeExprParam::Type(expression) => {
-                let is_bare_name = matches!(
-                    &expression,
-                    TypeExpr::Simple(_, parameters, false) if parameters.is_empty()
-                );
-                match Type::try_from(expression) {
-                    Err(ExtensionTypeError::UnknownTypeName { name }) if is_bare_name => {
-                        CustomType::validate_name(&name)?;
-                        TypeParameter::Name(name)
-                    }
-                    result => TypeParameter::Type(result?),
-                }
-            }
-        })
-    }
-}
-
-/// The tightest provable upper bound for a decimal scale, per the
-/// [decimal type constraints](https://substrait.io/types/type_classes/#compound-types).
-fn max_literal_scale(precision: &IntegerParameter) -> i32 {
-    match precision {
-        IntegerParameter::Literal(precision) => *precision as i32,
-        // A named precision is at most the maximum decimal precision.
-        IntegerParameter::Variable(_)
-        | IntegerParameter::ValueArgumentReference { .. }
-        | IntegerParameter::BinaryExpression { .. }
-        | IntegerParameter::Call { .. } => 38,
-    }
-}
-
-/// Parse a builtin type. Returns an `ExtensionTypeError` if the type name is
-/// matched, but parameters are incorrect; returns `Some(None)` if the type is
-/// not known.
-fn parse_builtin<'a>(
-    display_name: &str,
-    lower_name: &str,
-    params: &[TypeExprParam<'a>],
-) -> Result<Option<TypeKind>, ExtensionTypeError> {
-    if let Some(builtin) = primitive_builtin(lower_name) {
-        expect_param_len(display_name, params, 0)?;
-        return Ok(Some(builtin));
-    }
-
-    match lower_name {
-        // Parameterized builtins
-        "fixedchar" => {
-            expect_param_len(display_name, params, 1)?;
-            let length = parse_integer_parameter(display_name, 0, &params[0], None)?;
-            Ok(Some(TypeKind::FixedChar { length }))
-        }
-        "varchar" => {
-            expect_param_len(display_name, params, 1)?;
-            let length = parse_integer_parameter(display_name, 0, &params[0], None)?;
-            Ok(Some(TypeKind::VarChar { length }))
-        }
-        "fixedbinary" => {
-            expect_param_len(display_name, params, 1)?;
-            let length = parse_integer_parameter(display_name, 0, &params[0], None)?;
-            Ok(Some(TypeKind::FixedBinary { length }))
-        }
-        "decimal" => {
-            expect_param_len(display_name, params, 2)?;
-            let precision = parse_integer_parameter(display_name, 0, &params[0], Some(1..=38))?;
-            let scale = parse_integer_parameter(
-                display_name,
-                1,
-                &params[1],
-                Some(0..=max_literal_scale(&precision)),
-            )?;
-            Ok(Some(TypeKind::Decimal { precision, scale }))
-        }
-        "precision_time" => {
-            expect_param_len(display_name, params, 1)?;
-            let precision = parse_integer_parameter(display_name, 0, &params[0], Some(0..=12))?;
-            Ok(Some(TypeKind::PrecisionTime { precision }))
-        }
-        "precision_timestamp" => {
-            expect_param_len(display_name, params, 1)?;
-            let precision = parse_integer_parameter(display_name, 0, &params[0], Some(0..=12))?;
-            Ok(Some(TypeKind::PrecisionTimestamp { precision }))
-        }
-        "precision_timestamp_tz" => {
-            expect_param_len(display_name, params, 1)?;
-            let precision = parse_integer_parameter(display_name, 0, &params[0], Some(0..=12))?;
-            Ok(Some(TypeKind::PrecisionTimestampTz { precision }))
-        }
-        "interval_day" => {
-            expect_param_len(display_name, params, 1)?;
-            let precision = parse_integer_parameter(display_name, 0, &params[0], Some(0..=9))?;
-            Ok(Some(TypeKind::IntervalDay { precision }))
-        }
-        "interval_compound" => {
-            expect_param_len(display_name, params, 1)?;
-            let precision = parse_integer_parameter(display_name, 0, &params[0], None)?;
-            Ok(Some(TypeKind::IntervalCompound { precision }))
-        }
-        _ => Ok(None),
-    }
-}
-
-impl<'a> TryFrom<TypeExpr<'a>> for Type {
-    type Error = ExtensionTypeError;
-
-    fn try_from(parsed_type: TypeExpr<'a>) -> Result<Self, Self::Error> {
-        match parsed_type {
-            TypeExpr::Func(parameters, return_type, nullable) => {
-                let parameters = parameters
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, parameter)| expect_type_argument("func", index, parameter))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let return_type = Box::new(Type::try_from(*return_type)?);
-                Ok(Type::new(
-                    TypeKind::Func {
-                        parameters,
-                        return_type,
-                    },
-                    nullable,
-                ))
-            }
-            TypeExpr::Simple(name, params, nullable) => {
-                let lower = name.to_ascii_lowercase();
-
-                match lower.as_str() {
-                    "any" => {
-                        expect_param_len(name, &params, 0)?;
-                        return Ok(Type::new(TypeKind::Any, nullable));
-                    }
-                    "list" => {
-                        expect_param_len(name, &params, 1)?;
-                        let element =
-                            expect_type_argument(name, 0, params.into_iter().next().unwrap())?;
-                        return Ok(Type::list(element, nullable));
-                    }
-                    "map" => {
-                        expect_param_len(name, &params, 2)?;
-                        let mut iter = params.into_iter();
-                        let key = expect_type_argument(name, 0, iter.next().unwrap())?;
-                        let value = expect_type_argument(name, 1, iter.next().unwrap())?;
-                        return Ok(Type::map(key, value, nullable));
-                    }
-                    "struct" => {
-                        let field_types = params
-                            .into_iter()
-                            .enumerate()
-                            .map(|(idx, param)| expect_type_argument(name, idx, param))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        return Ok(Type::r#struct(field_types, nullable));
-                    }
-                    _ => {}
-                }
-
-                if let Some(builtin) = parse_builtin(name, lower.as_str(), &params)? {
-                    return Ok(Type::new(builtin, nullable));
-                }
-
-                // Simple types that aren't builtins are unknown
-                // Extension types MUST use the u! prefix
-                Err(ExtensionTypeError::UnknownTypeName {
-                    name: name.to_string(),
-                })
-            }
-            TypeExpr::UserDefined(name, params, nullable) => {
-                let parameters = params
-                    .into_iter()
-                    .map(TypeParameter::try_from)
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(Type::extension_with_params(
-                    name.to_string(),
-                    parameters,
-                    nullable,
-                ))
-            }
-            TypeExpr::TypeVariable(id, nullable) => {
-                Ok(Type::new(TypeKind::Variable { id }, nullable))
-            }
-        }
-    }
+    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -1382,7 +1238,6 @@ mod tests {
     use super::super::extensions::TypeContext;
     use super::super::type_parser::parse_integer_parameter as parse_integer_expression;
     use super::*;
-    use crate::parse::text::simple_extensions::TypeExpr;
     use crate::parse::text::simple_extensions::argument::EnumOptions as ParsedEnumOptions;
     use crate::text::simple_extensions;
     use std::iter::FromIterator;
@@ -1394,25 +1249,87 @@ mod tests {
 
     /// Parse a string into a [Type]
     fn parse_type(expr: &str) -> Type {
-        let parsed = TypeExpr::parse(expr).unwrap();
-        Type::try_from(parsed).unwrap()
+        Type::parse(expr).unwrap()
     }
 
     /// Parse a string into a [Type], returning the result
     fn parse_type_result(expr: &str) -> Result<Type, ExtensionTypeError> {
-        Type::try_from(TypeExpr::parse(expr)?)
+        Type::parse(expr)
     }
 
     /// Parse a string into a builtin [Type], with no unresolved
     /// extension references
     fn parse_simple(s: &str) -> Type {
-        let parsed = TypeExpr::parse(s).unwrap();
+        let parsed = parse_type(s);
 
         let mut refs = Vec::new();
         parsed.visit_references(&mut |name| refs.push(name.to_string()));
         assert!(refs.is_empty(), "{s} should not add an extension reference");
 
-        Type::try_from(parsed).unwrap()
+        parsed
+    }
+
+    #[test]
+    fn test_visit_references_builtin_case_insensitive() {
+        let cases = vec![
+            ("DECIMAL<10,2>", Vec::<String>::new()),
+            ("List<string>", Vec::<String>::new()),
+            ("u!custom<i32>", vec!["custom".to_string()]),
+            ("u!Geo<string>", vec!["Geo".to_string()]),
+        ];
+
+        for (expr, expected_refs) in cases {
+            let mut refs = Vec::new();
+            parse_type(expr).visit_references(&mut |name| refs.push(name.to_string()));
+            assert_eq!(refs, expected_refs, "unexpected references for {expr}");
+        }
+    }
+
+    #[test]
+    fn test_visit_references_function_types() {
+        let mut refs = Vec::new();
+        parse_type("func<(u!point, any1) -> u!edge?>")
+            .visit_references(&mut |name| refs.push(name.to_string()));
+        assert_eq!(refs, vec!["point".to_string(), "edge".to_string()]);
+    }
+
+    #[test]
+    fn test_visit_references_nested_parameters() {
+        for (source, expected) in [
+            (
+                "u!Box<map<u!Key, list<u!Value>>, P, 2, any1, u!Key>",
+                vec!["Box", "Key", "Value", "Key"],
+            ),
+            ("struct<u!Left, u!Right>", vec!["Left", "Right"]),
+            (
+                "func<list<u!Input> -> map<string, u!Output>>",
+                vec!["Input", "Output"],
+            ),
+        ] {
+            let mut references = Vec::new();
+            parse_type(source).visit_references(&mut |name| references.push(name.to_string()));
+            assert_eq!(references, expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn test_visit_references_programmatically_constructed_named_struct() {
+        let ty = Type::named_struct(
+            IndexMap::from([
+                (
+                    "z".to_string(),
+                    Type::r#struct(vec![Type::extension("First".to_string(), false)], false),
+                ),
+                (
+                    "a".to_string(),
+                    Type::list(Type::extension("Second".to_string(), true), false),
+                ),
+            ]),
+            false,
+        );
+        let mut references = Vec::new();
+        ty.visit_references(&mut |name| references.push(name.to_string()));
+        assert_eq!(references, vec!["First", "Second"]);
     }
 
     #[test]
@@ -1481,6 +1398,26 @@ mod tests {
         ] {
             let expression = parse_integer_expression(source).unwrap();
             assert_eq!(expression.to_string(), source);
+        }
+    }
+
+    #[test]
+    fn conditional_expression_display_roundtrips() {
+        for source in [
+            "(P > 38 ? 38 : P) + 1",
+            "P * 2 > S / 2 ? P / 2 : S * 2",
+            "(P > 38 ? 38 : P) * 2",
+            "P / (S > 1 ? S : 1)",
+            "P - (S > 38 ? 38 : S)",
+            "P > 1 ? (S > 1 ? 1 : 2) : 3",
+            "P > 1 ? 1 : (S > 1 ? 2 : 3)",
+            "min(P > 38 ? 38 : P, 10)",
+        ] {
+            let expression = parse_integer_expression(source).unwrap();
+            assert_eq!(
+                parse_integer_expression(&expression.to_string()).unwrap(),
+                expression
+            );
         }
     }
 
@@ -1558,7 +1495,7 @@ mod tests {
 
     #[test]
     fn test_numeric_expressions_are_not_concrete_structure_fields() {
-        let expression = TypeExpr::parse("varchar<L + 1>").unwrap();
+        let expression = Type::parse("varchar<L + 1>").unwrap();
         assert!(matches!(
             expect_concrete_type(expression),
             Err(ExtensionTypeError::ExpectedConcreteType { .. })
@@ -1642,21 +1579,23 @@ mod tests {
 
     #[test]
     fn test_structure_parsing_still_requires_concrete_types() {
-        for raw in [
-            RawType::String("any1?".into()),
-            RawType::Object(IndexMap::from([(
-                "field".into(),
-                Value::String("any1?".into()),
-            )])),
-        ] {
-            assert!(matches!(
-                raw.parse(&mut TypeContext::default()),
-                Err(ExtensionTypeError::InvalidAnyTypeVariable {
-                    id: 1,
-                    nullability: true
-                })
-            ));
-        }
+        assert!(matches!(
+            RawType::String("any1?".into()).parse(&mut TypeContext::default()),
+            Err(ExtensionTypeError::InvalidAnyTypeVariable {
+                id: 1,
+                nullability: true
+            })
+        ));
+
+        let raw = RawType::Object(IndexMap::from([(
+            "field".into(),
+            Value::String("any1?".into()),
+        )]));
+        assert!(matches!(
+            raw.parse(&mut TypeContext::default()),
+            Err(ExtensionTypeError::ExpectedConcreteType { type_string })
+                if type_string == "{field: any1?}"
+        ));
     }
 
     #[test]
@@ -1735,7 +1674,7 @@ mod tests {
         ];
 
         for (input, expected) in cases {
-            let result = parse_builtin(input, input.to_ascii_lowercase().as_str(), &[]).unwrap();
+            let result = primitive_builtin(&input.to_ascii_lowercase());
             match expected {
                 Some(expected_type) => {
                     assert_eq!(
@@ -1967,7 +1906,7 @@ mod tests {
             ),
         ] {
             let input = format!("{}?<N>", name.to_ascii_uppercase());
-            let expression = Type::try_from(TypeExpr::parse(&input).unwrap()).unwrap();
+            let expression = Type::parse(&input).unwrap();
             assert_eq!(
                 expression,
                 Type::new(expected, true),
@@ -1993,7 +1932,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                Type::try_from(TypeExpr::parse(input).unwrap()).unwrap(),
+                Type::parse(input).unwrap(),
                 Type::new(TypeKind::Decimal { precision, scale }, false)
             );
         }
@@ -2083,6 +2022,46 @@ mod tests {
         for (expr, expected) in cases {
             let found = parse_simple(expr);
             assert_eq!(found, expected, "unexpected type for {expr}");
+        }
+    }
+
+    #[test]
+    fn short_names_match_the_spec() {
+        for (source, short_name) in [
+            ("boolean", "bool"),
+            ("i8", "i8"),
+            ("i16", "i16"),
+            ("i32?", "i32"),
+            ("i64", "i64"),
+            ("fp32", "fp32"),
+            ("fp64", "fp64"),
+            ("string", "str"),
+            ("binary", "vbin"),
+            ("date", "date"),
+            ("interval_year", "iyear"),
+            ("uuid", "uuid"),
+            ("fixedchar<L1>", "fchar"),
+            ("varchar<10>", "vchar"),
+            ("fixedbinary<L1>", "fbin"),
+            ("decimal<P1, S1>", "dec"),
+            ("precision_time<P>", "pt"),
+            ("precision_timestamp<P>", "pts"),
+            ("precision_timestamp_tz<P>", "ptstz"),
+            ("interval_day<P>", "iday"),
+            ("interval_compound<P>", "icompound"),
+            ("u!point?", "u!point"),
+            ("list<any1>", "list"),
+            ("map<string, i32>", "map"),
+            ("struct<i32, string>", "struct"),
+            ("func<any1 -> any2>", "func"),
+            ("any", "any"),
+            ("any1?", "any"),
+        ] {
+            assert_eq!(
+                Type::parse(source).unwrap().kind.short_name(),
+                short_name,
+                "{source}"
+            );
         }
     }
 
@@ -2344,8 +2323,7 @@ mod tests {
         ];
 
         for (input, expected) in cases {
-            let parsed = TypeExpr::parse(input).unwrap();
-            let concrete = Type::try_from(parsed).unwrap();
+            let concrete = Type::parse(input).unwrap();
             let actual = concrete.to_string();
 
             assert_eq!(actual, expected, "unexpected display for {input}");
