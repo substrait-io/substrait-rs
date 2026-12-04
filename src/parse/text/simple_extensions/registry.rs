@@ -1026,6 +1026,15 @@ scalar_functions:
             "IF 1 > 0 THEN i32 ELSE i64",
             "IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64",
             "is_wide = P > 18\ndecimal<18, 0>",
+            "B = P > 0 ? Q > 0 : R > 0\ni32",
+            "B = IF P > 0 THEN Q > 0 ELSE R > 0\ni32",
+            "B = P > 0 ? Q = 1 : Q != 2\ni32",
+            "B = IF P > 0 THEN Q = 1 ELSE Q != 2\ni32",
+            "B = P > 0 ? Q AND R : Q OR R\ni32",
+            "B = IF P > 0 THEN Q AND R ELSE Q OR R\ni32",
+            "B = P > 0 ? !Q : !R\ni32",
+            "B = IF P > 0 THEN !Q ELSE !R\ni32",
+            "B = P > 0 ? (Q > 0 ? R = 1 : R = 2) : R = 3\ni32",
         ] {
             let mut raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",
