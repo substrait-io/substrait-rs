@@ -756,7 +756,7 @@ scalar_functions:
     fn invalid_return_parameter_is_reported_even_with_a_valid_overload() {
         use super::super::type_parser::TypeParseError;
 
-        for return_type in ["varchar<i32>", "list<1>"] {
+        for return_type in ["varchar<i32>", "list<1>", "decimal<P = 2, S>"] {
             let yaml = format!(
                 r#"urn: extension:example.com:invalid_overload
 scalar_functions:
@@ -784,8 +784,9 @@ scalar_functions:
     fn test_unsupported_numeric_returns_are_still_skipped() {
         for return_type in [
             "varchar<unknown(L, 1)>",
-            "decimal<P = 2, S>",
             "varchar<L + unknown(S, 6)>",
+            "varchar<unknown(P) ? 1 : 2>",
+            "unknown(P) ? i32 : i64",
         ] {
             let raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",
