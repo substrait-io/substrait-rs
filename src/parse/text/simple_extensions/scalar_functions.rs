@@ -27,6 +27,16 @@ pub enum ScalarFunctionError {
         /// The function name
         name: String,
     },
+    /// An argument's outer type kind is unresolved and has no signature short name.
+    #[error(
+        "Cannot construct signature for function '{function_name}': argument at index {argument_index} has no type short name"
+    )]
+    MissingArgumentShortName {
+        /// The function name.
+        function_name: String,
+        /// The zero-based index of the argument.
+        argument_index: usize,
+    },
     /// Invalid variadic behavior
     #[error("Variadic behavior {field} must be a non-negative integer, got {value}")]
     InvalidVariadicBehavior {
@@ -112,15 +122,25 @@ impl ScalarFunctionVariant {
 
     /// This implementation's function signature, such as `add:i32_i32`.
     ///
+    /// Returns an error if an argument has no signature short name.
+    ///
     /// See <https://substrait.io/extensions/#function-signature>.
-    pub fn signature(&self) -> String {
+    pub fn signature(&self) -> Result<String, ScalarFunctionError> {
         let argument_signature = self
             .args
             .iter()
-            .map(ArgumentsItem::short_name)
-            .collect::<Vec<_>>()
+            .enumerate()
+            .map(|(argument_index, argument)| {
+                argument
+                    .short_name()
+                    .ok_or_else(|| ScalarFunctionError::MissingArgumentShortName {
+                        function_name: self.name.clone(),
+                        argument_index,
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?
             .join("_");
-        format!("{}:{argument_signature}", self.name)
+        Ok(format!("{}:{argument_signature}", self.name))
     }
 
     /// Parse one implementation from raw YAML with the provided type context.
@@ -447,7 +467,7 @@ mod tests {
 
         assert_eq!(result.name, "add");
         assert_eq!(result.description, Some("Addition function".to_string()));
-        assert_eq!(result.signature(), "add:");
+        assert_eq!(result.signature().unwrap(), "add:");
 
         use super::super::types::{Type, TypeKind};
         assert_eq!(result.return_type, Type::new(TypeKind::I32, false).into());

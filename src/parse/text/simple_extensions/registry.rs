@@ -654,6 +654,60 @@ scalar_functions:
     }
 
     #[test]
+    fn signatureless_value_arguments_are_reported() {
+        for argument_type in ["P > 1 ? i32 : string", "IF P > 1 THEN i32 ELSE string"] {
+            let yaml = format!(
+                r#"urn: extension:example.com:signatureless_argument
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: i32
+        return: i32
+      - args:
+          - value: i32
+          - value: '{argument_type}'
+        return: i32
+"#
+            );
+            let error = ExtensionFile::read_from_str(&yaml).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    SimpleExtensionsError::ScalarFunctionError(
+                        ScalarFunctionError::MissingArgumentShortName { function_name, argument_index: 1 }
+                    ) if function_name == "example"
+                ),
+                "{argument_type}"
+            );
+        }
+    }
+
+    #[test]
+    fn conditional_returns_and_known_argument_kinds_preserve_signatures() {
+        for (argument_type, short_name) in [
+            ("varchar<L>", "vchar"),
+            ("list<P > 1 ? i32 : string>", "list"),
+        ] {
+            let yaml = format!(
+                r#"urn: extension:example.com:conditional_signature
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: '{argument_type}'
+        return: 'P > 1 ? i32 : string'
+"#
+            );
+            let file = ExtensionFile::read_from_str(&yaml).unwrap();
+            let signature = format!("example:{short_name}");
+            let function = file.extension().get_scalar_function(&signature).unwrap();
+            assert_eq!(function.signature().unwrap(), signature);
+            assert!(!function.return_type.return_type.is_concrete());
+        }
+    }
+
+    #[test]
     fn test_duplicate_scalar_function_signatures_are_rejected() {
         let same_function = r#"urn: extension:example.com:duplicates
 scalar_functions:

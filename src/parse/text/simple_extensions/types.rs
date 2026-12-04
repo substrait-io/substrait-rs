@@ -207,40 +207,40 @@ impl TypeKind {
     /// The short name of this type in a function signature, such as `vchar` for
     /// `varchar<L1>` or `any` for `any1`.
     ///
-    /// Unevaluated conditional types use `any` because their type is unresolved.
+    /// Returns `None` for a conditional whose outer type kind is unresolved.
     ///
     /// See <https://substrait.io/extensions/#type-short-names>.
-    pub fn short_name(&self) -> String {
-        let short_name = match self {
-            TypeKind::Boolean => "bool",
-            TypeKind::I8 => "i8",
-            TypeKind::I16 => "i16",
-            TypeKind::I32 => "i32",
-            TypeKind::I64 => "i64",
-            TypeKind::Fp32 => "fp32",
-            TypeKind::Fp64 => "fp64",
-            TypeKind::String => "str",
-            TypeKind::Binary => "vbin",
-            TypeKind::Date => "date",
-            TypeKind::IntervalYear => "iyear",
-            TypeKind::Uuid => "uuid",
-            TypeKind::FixedChar { .. } => "fchar",
-            TypeKind::VarChar { .. } => "vchar",
-            TypeKind::FixedBinary { .. } => "fbin",
-            TypeKind::Decimal { .. } => "dec",
-            TypeKind::PrecisionTime { .. } => "pt",
-            TypeKind::PrecisionTimestamp { .. } => "pts",
-            TypeKind::PrecisionTimestampTz { .. } => "ptstz",
-            TypeKind::IntervalDay { .. } => "iday",
-            TypeKind::IntervalCompound { .. } => "icompound",
-            TypeKind::Extension { name, .. } => return format!("u!{name}"),
-            TypeKind::List(_) => "list",
-            TypeKind::Map { .. } => "map",
-            TypeKind::Struct(_) | TypeKind::NamedStruct { .. } => "struct",
-            TypeKind::Func { .. } => "func",
-            TypeKind::Any | TypeKind::Variable { .. } | TypeKind::Conditional { .. } => "any",
-        };
-        short_name.to_string()
+    pub fn short_name(&self) -> Option<String> {
+        match self {
+            TypeKind::Boolean => Some("bool".into()),
+            TypeKind::I8 => Some("i8".into()),
+            TypeKind::I16 => Some("i16".into()),
+            TypeKind::I32 => Some("i32".into()),
+            TypeKind::I64 => Some("i64".into()),
+            TypeKind::Fp32 => Some("fp32".into()),
+            TypeKind::Fp64 => Some("fp64".into()),
+            TypeKind::String => Some("str".into()),
+            TypeKind::Binary => Some("vbin".into()),
+            TypeKind::Date => Some("date".into()),
+            TypeKind::IntervalYear => Some("iyear".into()),
+            TypeKind::Uuid => Some("uuid".into()),
+            TypeKind::FixedChar { .. } => Some("fchar".into()),
+            TypeKind::VarChar { .. } => Some("vchar".into()),
+            TypeKind::FixedBinary { .. } => Some("fbin".into()),
+            TypeKind::Decimal { .. } => Some("dec".into()),
+            TypeKind::PrecisionTime { .. } => Some("pt".into()),
+            TypeKind::PrecisionTimestamp { .. } => Some("pts".into()),
+            TypeKind::PrecisionTimestampTz { .. } => Some("ptstz".into()),
+            TypeKind::IntervalDay { .. } => Some("iday".into()),
+            TypeKind::IntervalCompound { .. } => Some("icompound".into()),
+            TypeKind::Extension { name, .. } => Some(format!("u!{name}")),
+            TypeKind::List(_) => Some("list".into()),
+            TypeKind::Map { .. } => Some("map".into()),
+            TypeKind::Struct(_) | TypeKind::NamedStruct { .. } => Some("struct".into()),
+            TypeKind::Func { .. } => Some("func".into()),
+            TypeKind::Any | TypeKind::Variable { .. } => Some("any".into()),
+            TypeKind::Conditional { .. } => None,
+        }
     }
 
     fn fmt_with_nullability(&self, f: &mut fmt::Formatter<'_>, nullable: bool) -> fmt::Result {
@@ -2082,10 +2082,26 @@ mod tests {
             ("any1?", "any"),
         ] {
             assert_eq!(
-                Type::parse(source).unwrap().kind.short_name(),
-                short_name,
+                Type::parse(source).unwrap().kind.short_name().as_deref(),
+                Some(short_name),
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn short_names_and_concreteness_are_independent() {
+        for (source, short_name, is_concrete) in [
+            ("i32", Some("i32"), true),
+            ("any1", Some("any"), false),
+            ("varchar<L>", Some("vchar"), false),
+            ("P > 1 ? i32 : string", None, false),
+            ("1 > 0 ? i32 : i32", None, false),
+            ("list<P > 1 ? i32 : string>", Some("list"), false),
+        ] {
+            let ty = Type::parse(source).unwrap();
+            assert_eq!(ty.kind.short_name().as_deref(), short_name, "{source}");
+            assert_eq!(ty.is_concrete(), is_concrete, "{source}");
         }
     }
 
