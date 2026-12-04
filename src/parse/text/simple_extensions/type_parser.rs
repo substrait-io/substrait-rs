@@ -362,9 +362,15 @@ impl<'a> TreeConverter<'a> {
                 .integer_expr(expr)
                 .map(AssignmentValue::Integer)
                 .map_err(|error| match error {
-                    TypeParseError::ExpectedInteger(_) if self.boolean_expr(expr).is_ok() => {
-                        TypeParseError::UnsupportedNumericExpression(self.source.to_string())
-                    }
+                    TypeParseError::ExpectedInteger(_) => match self.boolean_expr(expr) {
+                        Ok(_) => {
+                            TypeParseError::UnsupportedNumericExpression(self.source.to_string())
+                        }
+                        Err(unsupported @ TypeParseError::UnsupportedNumericExpression(_)) => {
+                            unsupported
+                        }
+                        Err(_) => error,
+                    },
                     error => error,
                 }),
         }
