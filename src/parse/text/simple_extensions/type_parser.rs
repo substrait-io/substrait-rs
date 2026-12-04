@@ -5,8 +5,8 @@
 //! into a [`Type`]. [`TreeConverter`] documents each grammar rule it
 //! converts.
 //!
-//! Integer arithmetic and integer-valued ternaries with greater-than conditions
-//! are retained without evaluation. Other derivations return
+//! Integer arithmetic and boolean conditions are retained without evaluation.
+//! Type-valued conditionals remain unsupported. Other derivations return
 //! [`TypeParseError::UnsupportedNumericExpression`]. Built-in names, parameter
 //! counts and literal ranges are validated during conversion.
 
@@ -358,7 +358,21 @@ impl<'a> TreeConverter<'a> {
                     self.source.to_string(),
                 ))
             }
-            _ => self.integer_expr(expr).map(AssignmentValue::Integer),
+            _ => self
+                .integer_expr(expr)
+                .map(AssignmentValue::Integer)
+                .map_err(|error| match error {
+                    TypeParseError::ExpectedInteger(_) => match self.boolean_expr(expr) {
+                        Ok(_) => {
+                            TypeParseError::UnsupportedNumericExpression(self.source.to_string())
+                        }
+                        Err(unsupported @ TypeParseError::UnsupportedNumericExpression(_)) => {
+                            unsupported
+                        }
+                        Err(_) => error,
+                    },
+                    error => error,
+                }),
         }
     }
 
@@ -415,35 +429,23 @@ impl<'a> TreeConverter<'a> {
                     .as_ref()
                     .expect("binary expression has a right operand"),
             ),
-            ExprContextAll::ComparisonContext(_) => {
+            ExprContextAll::ComparisonContext(_)
+            | ExprContextAll::EqualityContext(_)
+            | ExprContextAll::AndContext(_)
+            | ExprContextAll::OrContext(_)
+            | ExprContextAll::NotExprContext(_) => {
                 Err(TypeParseError::ExpectedInteger(self.source.to_string()))
             }
-            ExprContextAll::TernaryContext(conditional) => Ok(IntegerParameter::Conditional {
-                condition: Box::new(
-                    self.boolean_expr(
-                        conditional
-                            .ifExpr
-                            .as_ref()
-                            .expect("conditional has a condition"),
-                    )?,
-                ),
-                then_value: Box::new(
-                    self.integer_expr(
-                        conditional
-                            .thenExpr
-                            .as_ref()
-                            .expect("conditional has a true branch"),
-                    )?,
-                ),
-                else_value: Box::new(
-                    self.integer_expr(
-                        conditional
-                            .elseExpr
-                            .as_ref()
-                            .expect("conditional has a false branch"),
-                    )?,
-                ),
-            }),
+            ExprContextAll::TernaryContext(conditional) => self.integer_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
+            ExprContextAll::IfExprContext(conditional) => self.integer_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
             ExprContextAll::FunctionCallContext(call) => {
                 let name = self.terminal_text(&call.Identifier().expect("call has a name"));
                 let arguments = call.expr_all();
@@ -505,44 +507,131 @@ impl<'a> TreeConverter<'a> {
         }
     }
 
+    fn integer_conditional(
+        &self,
+        condition: &Option<Rc<ExprContextAll<'a>>>,
+        then_value: &Option<Rc<ExprContextAll<'a>>>,
+        else_value: &Option<Rc<ExprContextAll<'a>>>,
+    ) -> Result<IntegerParameter, TypeParseError> {
+        Ok(IntegerParameter::Conditional {
+            condition: Box::new(
+                self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?,
+            ),
+            then_value: Box::new(
+                self.integer_expr(then_value.as_ref().expect("conditional has a true branch"))?,
+            ),
+            else_value: Box::new(
+                self.integer_expr(else_value.as_ref().expect("conditional has a false branch"))?,
+            ),
+        })
+    }
+
     fn boolean_expr(&self, expr: &ExprContextAll<'a>) -> Result<BooleanExpr, TypeParseError> {
         match expr {
+            ExprContextAll::ParameterNameContext(name) if name.QMark().is_none() => {
+                let name = self.terminal_text(&name.Identifier().expect("parameter has a name"));
+                self.integer_name(name)?;
+                Ok(BooleanExpr::Variable(name.to_string()))
+            }
             ExprContextAll::ParenExpressionContext(grouped) => {
                 self.boolean_expr(&grouped.expr().expect("parentheses contain an expression"))
             }
-            ExprContextAll::ComparisonContext(binary) => {
-                let operator = binary.op.as_ref().expect("comparison has an operator");
-                if operator.get_token_type() != SubstraitType_Gt {
-                    return Err(TypeParseError::UnsupportedNumericExpression(
-                        self.source.to_string(),
-                    ));
-                }
-                Ok(BooleanExpr::Compare {
-                    op: ComparisonOp::Greater,
-                    left: Box::new(self.integer_expr(
-                        binary.left.as_ref().expect("comparison has a left operand"),
-                    )?),
-                    right: Box::new(
-                        self.integer_expr(
-                            binary
-                                .right
-                                .as_ref()
-                                .expect("comparison has a right operand"),
-                        )?,
-                    ),
-                })
-            }
-            ExprContextAll::LiteralNumberContext(_)
-            | ExprContextAll::TypeLiteralContext(_)
-            | ExprContextAll::ParameterNameContext(_)
-            | ExprContextAll::AddSubContext(_)
-            | ExprContextAll::MulDivContext(_) => {
-                Err(TypeParseError::ExpectedBoolean(self.source.to_string()))
-            }
-            _ => Err(TypeParseError::UnsupportedNumericExpression(
-                self.source.to_string(),
+            ExprContextAll::NotExprContext(negation) => Ok(BooleanExpr::Not(Box::new(
+                self.boolean_expr(&negation.expr().expect("negation has an operand"))?,
+            ))),
+            ExprContextAll::ComparisonContext(binary) => self.comparison(
+                &binary.left,
+                &binary.right,
+                &**binary.op.as_ref().expect("comparison has an operator"),
+            ),
+            ExprContextAll::EqualityContext(binary) => self.comparison(
+                &binary.left,
+                &binary.right,
+                &**binary.op.as_ref().expect("equality has an operator"),
+            ),
+            ExprContextAll::AndContext(binary) => Ok(BooleanExpr::And(
+                Box::new(self.boolean_expr(binary.left.as_ref().expect("AND has a left operand"))?),
+                Box::new(
+                    self.boolean_expr(binary.right.as_ref().expect("AND has a right operand"))?,
+                ),
             )),
+            ExprContextAll::OrContext(binary) => Ok(BooleanExpr::Or(
+                Box::new(self.boolean_expr(binary.left.as_ref().expect("OR has a left operand"))?),
+                Box::new(
+                    self.boolean_expr(binary.right.as_ref().expect("OR has a right operand"))?,
+                ),
+            )),
+            ExprContextAll::TernaryContext(conditional) => self.boolean_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
+            ExprContextAll::IfExprContext(conditional) => self.boolean_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
+            ExprContextAll::FunctionCallContext(call) => {
+                let name = self.terminal_text(&call.Identifier().expect("call has a name"));
+                match name.to_ascii_lowercase().as_str() {
+                    "min" | "max" | "integer_parameter" => {
+                        Err(TypeParseError::ExpectedBoolean(self.source.to_string()))
+                    }
+                    _ => Err(TypeParseError::UnsupportedNumericExpression(
+                        self.source.to_string(),
+                    )),
+                }
+            }
+            ExprContextAll::MultilineDefinitionContext(_) => Err(
+                TypeParseError::UnsupportedNumericExpression(self.source.to_string()),
+            ),
+            _ => Err(TypeParseError::ExpectedBoolean(self.source.to_string())),
         }
+    }
+
+    fn boolean_conditional(
+        &self,
+        condition: &Option<Rc<ExprContextAll<'a>>>,
+        then_value: &Option<Rc<ExprContextAll<'a>>>,
+        else_value: &Option<Rc<ExprContextAll<'a>>>,
+    ) -> Result<BooleanExpr, TypeParseError> {
+        Ok(BooleanExpr::Conditional {
+            condition: Box::new(
+                self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?,
+            ),
+            then_value: Box::new(
+                self.boolean_expr(then_value.as_ref().expect("conditional has a true branch"))?,
+            ),
+            else_value: Box::new(
+                self.boolean_expr(else_value.as_ref().expect("conditional has a false branch"))?,
+            ),
+        })
+    }
+
+    fn comparison(
+        &self,
+        left: &Option<Rc<ExprContextAll<'a>>>,
+        right: &Option<Rc<ExprContextAll<'a>>>,
+        operator: &impl Token,
+    ) -> Result<BooleanExpr, TypeParseError> {
+        let op = match self.token_text(operator) {
+            "<" => ComparisonOp::Less,
+            "<=" => ComparisonOp::LessOrEqual,
+            ">" => ComparisonOp::Greater,
+            ">=" => ComparisonOp::GreaterOrEqual,
+            "=" => ComparisonOp::Equal,
+            "!=" => ComparisonOp::NotEqual,
+            _ => unreachable!("grammar defines comparison operators"),
+        };
+        Ok(BooleanExpr::Compare {
+            op,
+            left: Box::new(
+                self.integer_expr(left.as_ref().expect("comparison has a left operand"))?,
+            ),
+            right: Box::new(
+                self.integer_expr(right.as_ref().expect("comparison has a right operand"))?,
+            ),
+        })
     }
 
     fn binary_expr(
@@ -908,6 +997,44 @@ mod tests {
     }
 
     #[test]
+    fn boolean_values_in_integer_assignments_are_errors() {
+        for source in [
+            "P = (Q = 1) + 1\nvarchar<P>",
+            "P = min(Q = 1, 2)\nvarchar<P>",
+            "P = Q > 0 ? R = 1 : 2\nvarchar<P>",
+            "P = IF Q > 0 THEN R = 1 ELSE 2\nvarchar<P>",
+        ] {
+            assert!(
+                matches!(
+                    ReturnType::parse(source),
+                    Err(ExtensionTypeError::ParseType(
+                        TypeParseError::ExpectedInteger(_)
+                    ))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn integer_conditional_assignments_remain_supported() {
+        for expression in [
+            "P > 0 ? Q : R",
+            "IF P > 0 THEN Q ELSE R",
+            "P > 0 ? 1 : 2",
+            "IF P > 0 THEN 1 ELSE 2",
+        ] {
+            let source = format!("L = {expression}\nvarchar<L>");
+            let parsed = ReturnType::parse(&source).unwrap();
+            assert!(matches!(
+                parsed.assignments[0].value,
+                AssignmentValue::Integer(IntegerParameter::Conditional { .. })
+            ));
+            assert_eq!(ReturnType::parse(&parsed.to_string()).unwrap(), parsed);
+        }
+    }
+
+    #[test]
     fn nullable_names_in_numeric_positions_are_errors() {
         for source in ["varchar<P?>", "P = point? + 1\nvarchar<P>"] {
             assert!(
@@ -1211,6 +1338,29 @@ mod tests {
         };
         assert_eq!(
             parse_integer_parameter("P > 0 ? S + 1 : 0").unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn chained_conditionals_follow_the_generated_grammar() {
+        let nested = IntegerParameter::Conditional {
+            condition: Box::new(BooleanExpr::Variable("S".into())),
+            then_value: Box::new(IntegerParameter::Literal(2)),
+            else_value: Box::new(IntegerParameter::Literal(3)),
+        };
+        let expected = IntegerParameter::Conditional {
+            condition: Box::new(BooleanExpr::Variable("P".into())),
+            then_value: Box::new(IntegerParameter::Variable("Q".into())),
+            else_value: Box::new(nested),
+        };
+        assert_eq!(
+            parse_integer_parameter("P ? Q : S ? 2 : 3").unwrap(),
+            expected
+        );
+
+        assert_eq!(
+            parse_integer_parameter(&expected.to_string()).unwrap(),
             expected
         );
     }
@@ -1595,19 +1745,92 @@ mod tests {
     }
 
     #[test]
-    fn derivation_expressions_are_not_supported() {
+    fn unsupported_calls_are_rejected() {
+        let source = "u!box<unsupported(P, 2)>";
+        assert_eq!(
+            parse(source),
+            Err(ExtensionTypeError::ParseType(
+                TypeParseError::UnsupportedNumericExpression(source.to_string())
+            )),
+        );
+    }
+
+    #[test]
+    fn boolean_expressions_cannot_be_used_as_integers() {
         for source in [
-            "decimal<P1 = 2, S>",
-            "u!box<unsupported(P, 2)>",
-            "decimal<P >= 1 ? P : 1, 0>",
+            "P > S",
+            "P > S > 1",
+            "(P > S) * 2",
+            "(P > 1) + (S > 1)",
+            "min(P > S, 1)",
+            "P ? i32 : 1",
         ] {
+            assert!(parse_integer_parameter(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn boolean_operators_preserve_their_operands() {
+        for (operator, expected) in [
+            ("<", ComparisonOp::Less),
+            ("<=", ComparisonOp::LessOrEqual),
+            (">", ComparisonOp::Greater),
+            (">=", ComparisonOp::GreaterOrEqual),
+            ("=", ComparisonOp::Equal),
+            ("!=", ComparisonOp::NotEqual),
+        ] {
+            let source = format!("P {operator} S");
+            let tree = parse_tree(&source).unwrap();
+            let parsed = TreeConverter { source: &source }
+                .boolean_expr(&tree.expr().unwrap())
+                .unwrap();
             assert_eq!(
-                Type::parse(source),
-                Err(ExtensionTypeError::ParseType(
-                    TypeParseError::UnsupportedNumericExpression(source.to_string())
-                )),
+                parsed,
+                BooleanExpr::Compare {
+                    op: expected,
+                    left: Box::new(IntegerParameter::Variable("P".into())),
+                    right: Box::new(IntegerParameter::Variable("S".into())),
+                }
             );
         }
+
+        let source = "!P OR Q AND S";
+        let tree = parse_tree(source).unwrap();
+        assert_eq!(
+            TreeConverter { source }
+                .boolean_expr(&tree.expr().unwrap())
+                .unwrap(),
+            BooleanExpr::Or(
+                Box::new(BooleanExpr::Not(Box::new(BooleanExpr::Variable(
+                    "P".into()
+                )))),
+                Box::new(BooleanExpr::And(
+                    Box::new(BooleanExpr::Variable("Q".into())),
+                    Box::new(BooleanExpr::Variable("S".into())),
+                )),
+            )
+        );
+    }
+
+    #[test]
+    fn integer_conditional_conditions_must_be_boolean() {
+        for source in ["1 ? 2 : 3", "i32 ? 2 : 3", "(P + 1) ? 2 : 3"] {
+            assert!(
+                matches!(
+                    parse_integer_parameter(source),
+                    Err(TypeParseError::ExpectedBoolean(_))
+                ),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_integer_conditional_syntaxes_produce_the_same_nodes() {
+        assert_eq!(
+            parse_integer_parameter("P > 1 ? 2 : 3").unwrap(),
+            parse_integer_parameter("IF P > 1 THEN 2 ELSE 3").unwrap()
+        );
     }
 
     #[test]
