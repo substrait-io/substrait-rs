@@ -195,41 +195,36 @@ impl TypeKind {
             )
     }
 
-    /// The short name of this type in a function signature, such as `vchar` for
-    /// `varchar<L1>` or `any` for `any1`.
-    ///
-    /// See <https://substrait.io/extensions/#type-short-names>.
-    pub fn short_name(&self) -> String {
-        let short_name = match self {
-            TypeKind::Boolean => "bool",
-            TypeKind::I8 => "i8",
-            TypeKind::I16 => "i16",
-            TypeKind::I32 => "i32",
-            TypeKind::I64 => "i64",
-            TypeKind::Fp32 => "fp32",
-            TypeKind::Fp64 => "fp64",
-            TypeKind::String => "str",
-            TypeKind::Binary => "vbin",
-            TypeKind::Date => "date",
-            TypeKind::IntervalYear => "iyear",
-            TypeKind::Uuid => "uuid",
-            TypeKind::FixedChar { .. } => "fchar",
-            TypeKind::VarChar { .. } => "vchar",
-            TypeKind::FixedBinary { .. } => "fbin",
-            TypeKind::Decimal { .. } => "dec",
-            TypeKind::PrecisionTime { .. } => "pt",
-            TypeKind::PrecisionTimestamp { .. } => "pts",
-            TypeKind::PrecisionTimestampTz { .. } => "ptstz",
-            TypeKind::IntervalDay { .. } => "iday",
-            TypeKind::IntervalCompound { .. } => "icompound",
-            TypeKind::Extension { name, .. } => return format!("u!{name}"),
-            TypeKind::List(_) => "list",
-            TypeKind::Map { .. } => "map",
-            TypeKind::Struct(_) | TypeKind::NamedStruct { .. } => "struct",
-            TypeKind::Func { .. } => "func",
-            TypeKind::Any | TypeKind::Variable { .. } => "any",
-        };
-        short_name.to_string()
+    fn signature_short_name(&self) -> Option<String> {
+        match self {
+            TypeKind::Boolean => Some("bool".into()),
+            TypeKind::I8 => Some("i8".into()),
+            TypeKind::I16 => Some("i16".into()),
+            TypeKind::I32 => Some("i32".into()),
+            TypeKind::I64 => Some("i64".into()),
+            TypeKind::Fp32 => Some("fp32".into()),
+            TypeKind::Fp64 => Some("fp64".into()),
+            TypeKind::String => Some("str".into()),
+            TypeKind::Binary => Some("vbin".into()),
+            TypeKind::Date => Some("date".into()),
+            TypeKind::IntervalYear => Some("iyear".into()),
+            TypeKind::Uuid => Some("uuid".into()),
+            TypeKind::FixedChar { .. } => Some("fchar".into()),
+            TypeKind::VarChar { .. } => Some("vchar".into()),
+            TypeKind::FixedBinary { .. } => Some("fbin".into()),
+            TypeKind::Decimal { .. } => Some("dec".into()),
+            TypeKind::PrecisionTime { .. } => Some("pt".into()),
+            TypeKind::PrecisionTimestamp { .. } => Some("pts".into()),
+            TypeKind::PrecisionTimestampTz { .. } => Some("ptstz".into()),
+            TypeKind::IntervalDay { .. } => Some("iday".into()),
+            TypeKind::IntervalCompound { .. } => Some("icompound".into()),
+            TypeKind::Extension { name, .. } => Some(format!("u!{name}")),
+            TypeKind::List(_) => Some("list".into()),
+            TypeKind::Map { .. } => Some("map".into()),
+            TypeKind::Struct(_) | TypeKind::NamedStruct { .. } => Some("struct".into()),
+            TypeKind::Func { .. } => Some("func".into()),
+            TypeKind::Any | TypeKind::Variable { .. } => Some("any".into()),
+        }
     }
 
     fn fmt_with_nullability(&self, f: &mut fmt::Formatter<'_>, nullable: bool) -> fmt::Result {
@@ -700,6 +695,12 @@ pub enum ExtensionTypeError {
         /// The type expression containing unresolved parameters.
         type_string: String,
     },
+    /// The type expression has no function-signature short name.
+    #[error("Type '{type_string}' has no function-signature short name")]
+    MissingArgumentShortName {
+        /// The type expression that cannot identify a value argument.
+        type_string: String,
+    },
     /// Unknown type name (not a builtin, missing u! prefix for extension types)
     #[error("Unknown type name: '{name}'. Extension types must use the u! prefix (e.g., u!{name})")]
     UnknownTypeName {
@@ -968,6 +969,75 @@ impl Parse<TypeContext> for RawType {
 #[derive(Debug, Error, PartialEq)]
 #[error("invalid type name `{0}`")]
 pub struct InvalidTypeName(String);
+
+/// A value-argument type with a function-signature short name.
+///
+/// Variables and symbolic numeric parameters are allowed. The underlying
+/// expression is available through immutable access with [`AsRef<Type>`].
+///
+/// ```
+/// use substrait::parse::text::simple_extensions::ArgumentType;
+///
+/// let argument = ArgumentType::parse("varchar<L>").unwrap();
+/// assert_eq!(argument.short_name(), "vchar");
+/// assert!(!argument.as_ref().is_concrete());
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArgumentType(Type);
+
+impl ArgumentType {
+    /// Parse a type expression for use as a value argument.
+    pub fn parse(source: &str) -> Result<Self, ExtensionTypeError> {
+        Type::parse(source)?.try_into()
+    }
+
+    /// The short name of this argument type in a function signature.
+    ///
+    /// See <https://substrait.io/extensions/#type-short-names>.
+    pub fn short_name(&self) -> String {
+        self.0
+            .kind
+            .signature_short_name()
+            .expect("validated argument types have a signature short name")
+    }
+}
+
+impl TryFrom<Type> for ArgumentType {
+    type Error = ExtensionTypeError;
+
+    fn try_from(value: Type) -> Result<Self, Self::Error> {
+        value.kind.signature_short_name().ok_or_else(|| {
+            ExtensionTypeError::MissingArgumentShortName {
+                type_string: value.to_string(),
+            }
+        })?;
+        Ok(Self(value))
+    }
+}
+
+impl AsRef<Type> for ArgumentType {
+    fn as_ref(&self) -> &Type {
+        &self.0
+    }
+}
+
+impl From<ArgumentType> for Type {
+    fn from(value: ArgumentType) -> Self {
+        value.0
+    }
+}
+
+impl From<ArgumentType> for RawType {
+    fn from(value: ArgumentType) -> Self {
+        value.0.into()
+    }
+}
+
+impl fmt::Display for ArgumentType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// A type expression with nullability.
 #[derive(Clone, Debug, PartialEq)]
@@ -2058,10 +2128,35 @@ mod tests {
             ("any1?", "any"),
         ] {
             assert_eq!(
-                Type::parse(source).unwrap().kind.short_name(),
+                ArgumentType::parse(source).unwrap().short_name(),
                 short_name,
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn argument_types_preserve_symbolic_expressions() {
+        for (source, short_name) in [
+            ("any1?", "any"),
+            ("varchar<L>", "vchar"),
+            ("decimal<P + 1, S>", "dec"),
+            ("varchar<P > 0 ? 10 : 20>", "vchar"),
+            ("list<any1>", "list"),
+            ("u!box<list<any1>, L + 1>", "u!box"),
+        ] {
+            let expression = Type::parse(source).unwrap();
+            assert!(!expression.is_concrete(), "{source}");
+
+            let argument = ArgumentType::try_from(expression.clone()).unwrap();
+            assert_eq!(argument.as_ref(), &expression, "{source}");
+            assert_eq!(argument.short_name(), short_name, "{source}");
+            assert_eq!(Type::from(argument.clone()), expression, "{source}");
+
+            let RawType::String(raw) = argument.into() else {
+                panic!("expected a string type for {source}");
+            };
+            assert_eq!(Type::parse(&raw).unwrap(), expression, "{source}");
         }
     }
 
