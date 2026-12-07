@@ -195,6 +195,8 @@ impl TypeKind {
             )
     }
 
+    /// All current kinds have a short name. The optional result lets future
+    /// type-valued conditionals be rejected when constructing an `ArgumentType`.
     fn signature_short_name(&self) -> Option<String> {
         match self {
             TypeKind::Boolean => Some("bool".into()),
