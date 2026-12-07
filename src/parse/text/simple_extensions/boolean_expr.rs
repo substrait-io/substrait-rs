@@ -10,8 +10,6 @@ use super::types::IntegerParameter;
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum BooleanExpr {
-    /// A named boolean binding.
-    Variable(String),
     /// Boolean negation.
     Not(Box<Self>),
     /// A conjunction of two boolean operands.
@@ -72,7 +70,6 @@ impl fmt::Display for ComparisonOp {
 impl fmt::Display for BooleanExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Variable(name) => f.write_str(name),
             Self::Not(operand) => write!(f, "!({operand})"),
             Self::And(left, right) => write!(f, "({left}) AND ({right})"),
             Self::Or(left, right) => write!(f, "({left}) OR ({right})"),

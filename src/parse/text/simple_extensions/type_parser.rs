@@ -528,11 +528,6 @@ impl<'a> TreeConverter<'a> {
 
     fn boolean_expr(&self, expr: &ExprContextAll<'a>) -> Result<BooleanExpr, TypeParseError> {
         match expr {
-            ExprContextAll::ParameterNameContext(name) if name.QMark().is_none() => {
-                let name = self.terminal_text(&name.Identifier().expect("parameter has a name"));
-                self.integer_name(name)?;
-                Ok(BooleanExpr::Variable(name.to_string()))
-            }
             ExprContextAll::ParenExpressionContext(grouped) => {
                 self.boolean_expr(&grouped.expr().expect("parentheses contain an expression"))
             }
@@ -1345,17 +1340,25 @@ mod tests {
     #[test]
     fn chained_conditionals_follow_the_generated_grammar() {
         let nested = IntegerParameter::Conditional {
-            condition: Box::new(BooleanExpr::Variable("S".into())),
+            condition: Box::new(BooleanExpr::Compare {
+                op: ComparisonOp::Greater,
+                left: Box::new(IntegerParameter::Variable("S".into())),
+                right: Box::new(IntegerParameter::Literal(0)),
+            }),
             then_value: Box::new(IntegerParameter::Literal(2)),
             else_value: Box::new(IntegerParameter::Literal(3)),
         };
         let expected = IntegerParameter::Conditional {
-            condition: Box::new(BooleanExpr::Variable("P".into())),
+            condition: Box::new(BooleanExpr::Compare {
+                op: ComparisonOp::Greater,
+                left: Box::new(IntegerParameter::Variable("P".into())),
+                right: Box::new(IntegerParameter::Literal(0)),
+            }),
             then_value: Box::new(IntegerParameter::Variable("Q".into())),
             else_value: Box::new(nested),
         };
         assert_eq!(
-            parse_integer_parameter("P ? Q : S ? 2 : 3").unwrap(),
+            parse_integer_parameter("P > 0 ? Q : S > 0 ? 2 : 3").unwrap(),
             expected
         );
 
@@ -1794,19 +1797,29 @@ mod tests {
             );
         }
 
-        let source = "!P OR Q AND S";
+        let source = "!(P > 1) OR Q = 2 AND S < 3";
         let tree = parse_tree(source).unwrap();
         assert_eq!(
             TreeConverter { source }
                 .boolean_expr(&tree.expr().unwrap())
                 .unwrap(),
             BooleanExpr::Or(
-                Box::new(BooleanExpr::Not(Box::new(BooleanExpr::Variable(
-                    "P".into()
-                )))),
+                Box::new(BooleanExpr::Not(Box::new(BooleanExpr::Compare {
+                    op: ComparisonOp::Greater,
+                    left: Box::new(IntegerParameter::Variable("P".into())),
+                    right: Box::new(IntegerParameter::Literal(1)),
+                }))),
                 Box::new(BooleanExpr::And(
-                    Box::new(BooleanExpr::Variable("Q".into())),
-                    Box::new(BooleanExpr::Variable("S".into())),
+                    Box::new(BooleanExpr::Compare {
+                        op: ComparisonOp::Equal,
+                        left: Box::new(IntegerParameter::Variable("Q".into())),
+                        right: Box::new(IntegerParameter::Literal(2)),
+                    }),
+                    Box::new(BooleanExpr::Compare {
+                        op: ComparisonOp::Less,
+                        left: Box::new(IntegerParameter::Variable("S".into())),
+                        right: Box::new(IntegerParameter::Literal(3)),
+                    }),
                 )),
             )
         );
@@ -1814,7 +1827,13 @@ mod tests {
 
     #[test]
     fn integer_conditional_conditions_must_be_boolean() {
-        for source in ["1 ? 2 : 3", "i32 ? 2 : 3", "(P + 1) ? 2 : 3"] {
+        for source in [
+            "1 ? 2 : 3",
+            "i32 ? 2 : 3",
+            "(P + 1) ? 2 : 3",
+            "P ? 2 : 3",
+            "P ? P : 1",
+        ] {
             assert!(
                 matches!(
                     parse_integer_parameter(source),
