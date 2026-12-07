@@ -7,6 +7,7 @@ use std::fmt;
 use super::types::IntegerParameter;
 
 /// A boolean-valued expression. Integer and type expressions cannot be used as conditions.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub enum BooleanExpr {
     /// A named boolean binding.
@@ -38,6 +39,7 @@ pub enum BooleanExpr {
 }
 
 /// A comparison of integer expressions.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComparisonOp {
     /// Less than.
