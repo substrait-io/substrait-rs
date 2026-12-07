@@ -930,18 +930,18 @@ dependencies = [
 
 [[package]]
 name = "substrait-antlr"
-version = "0.109.1"
+version = "0.110.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5130497450d8c2fc3fcfa38b010ee48bcb623f6ba0ab0d76d3cd68b24e0e8fdd"
+checksum = "d17c49b2961ddba73089ce51e758d207503fd40a87011f1850833ab7be4bbe9e"
 dependencies = [
  "antlr4rust",
 ]
 
 [[package]]
 name = "substrait-extensions"
-version = "0.109.1"
+version = "0.110.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9dab2f8fa8d1116116dbd3569cc3aa8d2903db34509a541615f23f633ec1b4b1"
+checksum = "dc43e86e7ee8f7b500c36acac5bec773562d3619070a04b7c51ba7d40f746df1"
 dependencies = [
  "heck",
  "include_dir",
@@ -959,9 +959,9 @@ dependencies = [
 
 [[package]]
 name = "substrait-prost"
-version = "0.109.1"
+version = "0.110.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "476888931615c0d4ce785adc132d216ac85e66dffaa3d3716bbfa8991ac83edf"
+checksum = "6c143ed4e299e8cc70ad02ab75d79c7bc21db209b70ce4e8e048b9cda000eef1"
 dependencies = [
  "pbjson",
  "pbjson-build",
