@@ -1045,6 +1045,8 @@ scalar_functions:
             "T = IF P > 0 THEN unknown(R) ELSE i32\ni32",
             "T = P < 1 ? i32 : unknown(x)\ni32",
             "T = P < 1 ? unknown(x) : i32\ni32",
+            "varchar<(P > 1) = (Q > 1) ? 1 : 2>",
+            "varchar<(P > 1) != (Q > 1) ? 1 : 2>",
         ] {
             let mut raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",

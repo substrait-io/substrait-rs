@@ -632,14 +632,35 @@ impl<'a> TreeConverter<'a> {
             "!=" => ComparisonOp::NotEqual,
             _ => unreachable!("grammar defines comparison operators"),
         };
+        let left_expr = left.as_ref().expect("comparison has a left operand");
+        let right_expr = right.as_ref().expect("comparison has a right operand");
+        let (left, right) = match Self::merge_pair_results(
+            self.integer_expr(left_expr),
+            self.integer_expr(right_expr),
+        ) {
+            Ok(operands) => operands,
+            Err(error @ TypeParseError::ExpectedInteger(_))
+                if matches!(op, ComparisonOp::Equal | ComparisonOp::NotEqual) =>
+            {
+                return match Self::merge_pair_results(
+                    self.boolean_expr(left_expr),
+                    self.boolean_expr(right_expr),
+                ) {
+                    Ok(_) => Err(TypeParseError::UnsupportedNumericExpression(
+                        self.source.to_string(),
+                    )),
+                    Err(unsupported @ TypeParseError::UnsupportedNumericExpression(_)) => {
+                        Err(unsupported)
+                    }
+                    Err(_) => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
         Ok(BooleanExpr::Compare {
             op,
-            left: Box::new(
-                self.integer_expr(left.as_ref().expect("comparison has a left operand"))?,
-            ),
-            right: Box::new(
-                self.integer_expr(right.as_ref().expect("comparison has a right operand"))?,
-            ),
+            left: Box::new(left),
+            right: Box::new(right),
         })
     }
 
@@ -1837,6 +1858,37 @@ mod tests {
                 )),
             )
         );
+    }
+
+    #[test]
+    fn boolean_equality_is_unsupported_while_mixed_equality_is_rejected() {
+        for source in [
+            "(P > 1) = (Q > 1) ? 1 : 2",
+            "(P > 1) != (Q > 1) ? 1 : 2",
+            "(P > 1) = unknown(Q) ? 1 : 2",
+        ] {
+            assert!(
+                matches!(
+                    parse_integer_parameter(source),
+                    Err(TypeParseError::UnsupportedNumericExpression(_))
+                ),
+                "{source}"
+            );
+        }
+
+        for source in [
+            "(P > 1) = 2 ? 1 : 2",
+            "2 = (P > 1) ? 1 : 2",
+            "(P > 1) < (Q > 1) ? 1 : 2",
+        ] {
+            assert!(
+                matches!(
+                    parse_integer_parameter(source),
+                    Err(TypeParseError::ExpectedInteger(_))
+                ),
+                "{source}"
+            );
+        }
     }
 
     #[test]
