@@ -1041,6 +1041,10 @@ scalar_functions:
             "B = IF P > 0 THEN unknown(R) ELSE Q = 1\ni32",
             "B = P > 0 ? (Q = 1 AND unknown(R)) : Q = 2\ni32",
             "B = IF P > 0 THEN (Q = 1 AND unknown(R)) ELSE Q = 2\ni32",
+            "T = IF P > 0 THEN i32 ELSE unknown(R)\ni32",
+            "T = IF P > 0 THEN unknown(R) ELSE i32\ni32",
+            "T = P < 1 ? i32 : unknown(x)\ni32",
+            "T = P < 1 ? unknown(x) : i32\ni32",
         ] {
             let mut raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",

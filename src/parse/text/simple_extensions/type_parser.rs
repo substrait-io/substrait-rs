@@ -507,22 +507,36 @@ impl<'a> TreeConverter<'a> {
         }
     }
 
+    fn merge_pair_results<T>(
+        first: Result<T, TypeParseError>,
+        second: Result<T, TypeParseError>,
+    ) -> Result<(T, T), TypeParseError> {
+        match (first, second) {
+            (Ok(first), Ok(second)) => Ok((first, second)),
+            (Err(unsupported @ TypeParseError::UnsupportedNumericExpression(_)), _)
+            | (_, Err(unsupported @ TypeParseError::UnsupportedNumericExpression(_))) => {
+                Err(unsupported)
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        }
+    }
+
     fn integer_conditional(
         &self,
         condition: &Option<Rc<ExprContextAll<'a>>>,
         then_value: &Option<Rc<ExprContextAll<'a>>>,
         else_value: &Option<Rc<ExprContextAll<'a>>>,
     ) -> Result<IntegerParameter, TypeParseError> {
+        let condition =
+            self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?;
+        let (then_value, else_value) = Self::merge_pair_results(
+            self.integer_expr(then_value.as_ref().expect("conditional has a true branch")),
+            self.integer_expr(else_value.as_ref().expect("conditional has a false branch")),
+        )?;
         Ok(IntegerParameter::Conditional {
-            condition: Box::new(
-                self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?,
-            ),
-            then_value: Box::new(
-                self.integer_expr(then_value.as_ref().expect("conditional has a true branch"))?,
-            ),
-            else_value: Box::new(
-                self.integer_expr(else_value.as_ref().expect("conditional has a false branch"))?,
-            ),
+            condition: Box::new(condition),
+            then_value: Box::new(then_value),
+            else_value: Box::new(else_value),
         })
     }
 
@@ -590,16 +604,16 @@ impl<'a> TreeConverter<'a> {
         then_value: &Option<Rc<ExprContextAll<'a>>>,
         else_value: &Option<Rc<ExprContextAll<'a>>>,
     ) -> Result<BooleanExpr, TypeParseError> {
+        let condition =
+            self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?;
+        let (then_value, else_value) = Self::merge_pair_results(
+            self.boolean_expr(then_value.as_ref().expect("conditional has a true branch")),
+            self.boolean_expr(else_value.as_ref().expect("conditional has a false branch")),
+        )?;
         Ok(BooleanExpr::Conditional {
-            condition: Box::new(
-                self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?,
-            ),
-            then_value: Box::new(
-                self.boolean_expr(then_value.as_ref().expect("conditional has a true branch"))?,
-            ),
-            else_value: Box::new(
-                self.boolean_expr(else_value.as_ref().expect("conditional has a false branch"))?,
-            ),
+            condition: Box::new(condition),
+            then_value: Box::new(then_value),
+            else_value: Box::new(else_value),
         })
     }
 
