@@ -918,7 +918,6 @@ dependencies = [
  "prost",
  "prost-types",
  "semver",
- "serde",
  "serde_json",
  "serde_yaml",
  "substrait-antlr",
