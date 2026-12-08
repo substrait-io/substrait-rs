@@ -1047,6 +1047,10 @@ scalar_functions:
             "T = P < 1 ? unknown(x) : i32\ni32",
             "varchar<(P > 1) = (Q > 1) ? 1 : 2>",
             "varchar<(P > 1) != (Q > 1) ? 1 : 2>",
+            "varchar<(P AND unknown(R)) ? 1 : 2>",
+            "varchar<(unknown(R) AND P) ? 1 : 2>",
+            "varchar<(P OR unknown(R)) ? 1 : 2>",
+            "varchar<(unknown(R) OR P) ? 1 : 2>",
         ] {
             let mut raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",

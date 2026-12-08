@@ -558,18 +558,20 @@ impl<'a> TreeConverter<'a> {
                 &binary.right,
                 &**binary.op.as_ref().expect("equality has an operator"),
             ),
-            ExprContextAll::AndContext(binary) => Ok(BooleanExpr::And(
-                Box::new(self.boolean_expr(binary.left.as_ref().expect("AND has a left operand"))?),
-                Box::new(
-                    self.boolean_expr(binary.right.as_ref().expect("AND has a right operand"))?,
-                ),
-            )),
-            ExprContextAll::OrContext(binary) => Ok(BooleanExpr::Or(
-                Box::new(self.boolean_expr(binary.left.as_ref().expect("OR has a left operand"))?),
-                Box::new(
-                    self.boolean_expr(binary.right.as_ref().expect("OR has a right operand"))?,
-                ),
-            )),
+            ExprContextAll::AndContext(binary) => {
+                let (left, right) = Self::merge_pair_results(
+                    self.boolean_expr(binary.left.as_ref().expect("AND has a left operand")),
+                    self.boolean_expr(binary.right.as_ref().expect("AND has a right operand")),
+                )?;
+                Ok(BooleanExpr::And(Box::new(left), Box::new(right)))
+            }
+            ExprContextAll::OrContext(binary) => {
+                let (left, right) = Self::merge_pair_results(
+                    self.boolean_expr(binary.left.as_ref().expect("OR has a left operand")),
+                    self.boolean_expr(binary.right.as_ref().expect("OR has a right operand")),
+                )?;
+                Ok(BooleanExpr::Or(Box::new(left), Box::new(right)))
+            }
             ExprContextAll::TernaryContext(conditional) => self.boolean_conditional(
                 &conditional.ifExpr,
                 &conditional.thenExpr,
