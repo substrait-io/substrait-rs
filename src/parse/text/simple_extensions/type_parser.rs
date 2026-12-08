@@ -207,6 +207,11 @@ struct TreeConverter<'a> {
     source: &'a str,
 }
 
+enum ValueExpr {
+    Integer(IntegerParameter),
+    Boolean(BooleanExpr),
+}
+
 impl<'a> TreeConverter<'a> {
     /// Convert an `expr` that must be a type, such as a top-level type or a
     /// function's return type. `10` is rejected here.
@@ -358,21 +363,70 @@ impl<'a> TreeConverter<'a> {
                     self.source.to_string(),
                 ))
             }
-            _ => self
-                .integer_expr(expr)
-                .map(AssignmentValue::Integer)
-                .map_err(|error| match error {
-                    TypeParseError::ExpectedInteger(_) => match self.boolean_expr(expr) {
-                        Ok(_) => {
-                            TypeParseError::UnsupportedNumericExpression(self.source.to_string())
-                        }
-                        Err(unsupported @ TypeParseError::UnsupportedNumericExpression(_)) => {
-                            unsupported
-                        }
-                        Err(_) => error,
-                    },
-                    error => error,
-                }),
+            _ => match self.value_expr(expr)? {
+                ValueExpr::Integer(integer) => Ok(AssignmentValue::Integer(integer)),
+                ValueExpr::Boolean(_) => Err(TypeParseError::UnsupportedNumericExpression(
+                    self.source.to_string(),
+                )),
+            },
+        }
+    }
+
+    /// Convert a scalar (integer or boolean) expression in a single pass.
+    fn value_expr(&self, expr: &ExprContextAll<'a>) -> Result<ValueExpr, TypeParseError> {
+        match expr {
+            ExprContextAll::ParenExpressionContext(grouped) => {
+                self.value_expr(&grouped.expr().expect("parentheses contain an expression"))
+            }
+            ExprContextAll::ComparisonContext(_)
+            | ExprContextAll::EqualityContext(_)
+            | ExprContextAll::AndContext(_)
+            | ExprContextAll::OrContext(_)
+            | ExprContextAll::NotExprContext(_) => self.boolean_expr(expr).map(ValueExpr::Boolean),
+            ExprContextAll::TernaryContext(conditional) => self.value_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
+            ExprContextAll::IfExprContext(conditional) => self.value_conditional(
+                &conditional.ifExpr,
+                &conditional.thenExpr,
+                &conditional.elseExpr,
+            ),
+            _ => self.integer_expr(expr).map(ValueExpr::Integer),
+        }
+    }
+
+    /// Convert a conditional expression in a single pass, inferring whether it
+    /// produces an integer or boolean from its branches.
+    fn value_conditional(
+        &self,
+        condition: &Option<Rc<ExprContextAll<'a>>>,
+        then_value: &Option<Rc<ExprContextAll<'a>>>,
+        else_value: &Option<Rc<ExprContextAll<'a>>>,
+    ) -> Result<ValueExpr, TypeParseError> {
+        let condition =
+            self.boolean_expr(condition.as_ref().expect("conditional has a condition"))?;
+        let (then_value, else_value) = Self::merge_pair_results(
+            self.value_expr(then_value.as_ref().expect("conditional has a true branch")),
+            self.value_expr(else_value.as_ref().expect("conditional has a false branch")),
+        )?;
+        match (then_value, else_value) {
+            (ValueExpr::Integer(then_value), ValueExpr::Integer(else_value)) => {
+                Ok(ValueExpr::Integer(IntegerParameter::Conditional {
+                    condition: Box::new(condition),
+                    then_value: Box::new(then_value),
+                    else_value: Box::new(else_value),
+                }))
+            }
+            (ValueExpr::Boolean(then_value), ValueExpr::Boolean(else_value)) => {
+                Ok(ValueExpr::Boolean(BooleanExpr::Conditional {
+                    condition: Box::new(condition),
+                    then_value: Box::new(then_value),
+                    else_value: Box::new(else_value),
+                }))
+            }
+            _ => Err(TypeParseError::ExpectedInteger(self.source.to_string())),
         }
     }
 
@@ -636,28 +690,19 @@ impl<'a> TreeConverter<'a> {
         };
         let left_expr = left.as_ref().expect("comparison has a left operand");
         let right_expr = right.as_ref().expect("comparison has a right operand");
-        let (left, right) = match Self::merge_pair_results(
-            self.integer_expr(left_expr),
-            self.integer_expr(right_expr),
-        ) {
-            Ok(operands) => operands,
-            Err(error @ TypeParseError::ExpectedInteger(_))
-                if matches!(op, ComparisonOp::Equal | ComparisonOp::NotEqual) =>
+        let (left, right) = if matches!(op, ComparisonOp::Equal | ComparisonOp::NotEqual) {
+            match Self::merge_pair_results(self.value_expr(left_expr), self.value_expr(right_expr))?
             {
-                return match Self::merge_pair_results(
-                    self.boolean_expr(left_expr),
-                    self.boolean_expr(right_expr),
-                ) {
-                    Ok(_) => Err(TypeParseError::UnsupportedNumericExpression(
+                (ValueExpr::Integer(left), ValueExpr::Integer(right)) => (left, right),
+                (ValueExpr::Boolean(_), ValueExpr::Boolean(_)) => {
+                    return Err(TypeParseError::UnsupportedNumericExpression(
                         self.source.to_string(),
-                    )),
-                    Err(unsupported @ TypeParseError::UnsupportedNumericExpression(_)) => {
-                        Err(unsupported)
-                    }
-                    Err(_) => Err(error),
-                };
+                    ));
+                }
+                _ => return Err(TypeParseError::ExpectedInteger(self.source.to_string())),
             }
-            Err(error) => return Err(error),
+        } else {
+            Self::merge_pair_results(self.integer_expr(left_expr), self.integer_expr(right_expr))?
         };
         Ok(BooleanExpr::Compare {
             op,
@@ -1891,6 +1936,23 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn deeply_nested_equality_conditionals_parse_without_backtracking() {
+        let mut condition = String::from("P > 0");
+        for _ in 0..22 {
+            condition = format!("({condition} ? 1 : 2) = (P > 0)");
+        }
+        let source = format!("{condition} ? 1 : 2");
+        // ANTLR's generated recursive parser uses large debug stack frames.
+        let result = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || parse_integer_parameter(&source))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(matches!(result, Err(TypeParseError::ExpectedInteger(_))));
     }
 
     #[test]
