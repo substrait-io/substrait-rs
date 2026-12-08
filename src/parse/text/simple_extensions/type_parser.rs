@@ -6,9 +6,9 @@
 //! converts.
 //!
 //! Integer arithmetic and boolean conditions are retained without evaluation.
-//! Type-valued conditionals remain unsupported. Other derivations return
-//! [`TypeParseError::UnsupportedNumericExpression`]. Built-in names, parameter
-//! counts and literal ranges are validated during conversion.
+//! Unsupported derivations and kind mismatches return [`TypeParseError`].
+//! Built-in names, parameter counts and literal ranges are validated during
+//! conversion.
 
 use std::cell::RefCell;
 use std::rc::Rc;
