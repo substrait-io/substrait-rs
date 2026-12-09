@@ -756,7 +756,7 @@ scalar_functions:
     fn invalid_return_parameter_is_reported_even_with_a_valid_overload() {
         use super::super::type_parser::TypeParseError;
 
-        for return_type in ["varchar<i32>", "list<1>"] {
+        for return_type in ["varchar<i32>", "list<1>", "decimal<P = 2, S>"] {
             let yaml = format!(
                 r#"urn: extension:example.com:invalid_overload
 scalar_functions:
@@ -784,8 +784,9 @@ scalar_functions:
     fn test_unsupported_numeric_returns_are_still_skipped() {
         for return_type in [
             "varchar<unknown(L, 1)>",
-            "decimal<P = 2, S>",
             "varchar<L + unknown(S, 6)>",
+            "varchar<unknown(P) ? 1 : 2>",
+            "unknown(P) ? i32 : i64",
         ] {
             let raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",
@@ -1025,6 +1026,31 @@ scalar_functions:
             "IF 1 > 0 THEN i32 ELSE i64",
             "IF 1 > 0 THEN (IF 1 > 0 THEN i32 ELSE i64) ELSE i64",
             "is_wide = P > 18\ndecimal<18, 0>",
+            "B = P > 0 ? Q > 0 : R > 0\ni32",
+            "B = IF P > 0 THEN Q > 0 ELSE R > 0\ni32",
+            "B = P > 0 ? Q = 1 : Q != 2\ni32",
+            "B = IF P > 0 THEN Q = 1 ELSE Q != 2\ni32",
+            "B = P > 0 ? Q > 0 AND R > 0 : Q > 0 OR R > 0\ni32",
+            "B = IF P > 0 THEN Q > 0 AND R > 0 ELSE Q > 0 OR R > 0\ni32",
+            "B = P > 0 ? !(Q > 0) : !(R > 0)\ni32",
+            "B = IF P > 0 THEN !(Q > 0) ELSE !(R > 0)\ni32",
+            "B = P > 0 ? (Q > 0 ? R = 1 : R = 2) : R = 3\ni32",
+            "B = P > 0 ? Q = 1 : unknown(R)\ni32",
+            "B = IF P > 0 THEN Q = 1 ELSE unknown(R)\ni32",
+            "B = P > 0 ? unknown(R) : Q = 1\ni32",
+            "B = IF P > 0 THEN unknown(R) ELSE Q = 1\ni32",
+            "B = P > 0 ? (Q = 1 AND unknown(R)) : Q = 2\ni32",
+            "B = IF P > 0 THEN (Q = 1 AND unknown(R)) ELSE Q = 2\ni32",
+            "T = IF P > 0 THEN i32 ELSE unknown(R)\ni32",
+            "T = IF P > 0 THEN unknown(R) ELSE i32\ni32",
+            "T = P < 1 ? i32 : unknown(x)\ni32",
+            "T = P < 1 ? unknown(x) : i32\ni32",
+            "varchar<(P > 1) = (Q > 1) ? 1 : 2>",
+            "varchar<(P > 1) != (Q > 1) ? 1 : 2>",
+            "varchar<(P AND unknown(R)) ? 1 : 2>",
+            "varchar<(unknown(R) AND P) ? 1 : 2>",
+            "varchar<(P OR unknown(R)) ? 1 : 2>",
+            "varchar<(unknown(R) OR P) ? 1 : 2>",
         ] {
             let mut raw = extension_with_custom_type_reference(
                 "extension:example.com:unsupported",

@@ -112,6 +112,25 @@ mod tests {
     }
 
     #[test]
+    fn integer_conditional_returns_roundtrip() {
+        for source in [
+            "varchar<(P >= 1 AND P <= 10) ? P : 10>",
+            "varchar<(!(P = 1) OR P != 2) ? 1 : 2>",
+            "varchar<IF P < 1 THEN 1 ELSE P>",
+            "varchar<((P > 1) ? Q > 2 : Q < 3) ? 1 : 2>",
+            "u!box<(P > 1) ? 2 : 3>",
+        ] {
+            let parsed =
+                ReturnType::parse(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(
+                ReturnType::parse(&parsed.to_string()).unwrap(),
+                parsed,
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
     fn return_type_display_roundtrips() {
         for source in ["i32", "P = 10\nS = 2\ndecimal<P, S>"] {
             assert_eq!(ReturnType::parse(source).unwrap().to_string(), source);
