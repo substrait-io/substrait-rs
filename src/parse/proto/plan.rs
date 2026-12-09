@@ -49,6 +49,7 @@ impl<'r> Plan<'r> {
 }
 
 /// Parse errors for [proto::Plan].
+#[non_exhaustive]
 #[derive(Debug, Error, PartialEq)]
 pub enum PlanError {
     /// Invalid or missing version.

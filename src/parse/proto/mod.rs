@@ -156,6 +156,7 @@ impl<'r> PlanExtensions<'r> {
 }
 
 /// Errors when recording a plan's simple extension declarations.
+#[non_exhaustive]
 #[derive(Debug, Error, PartialEq)]
 pub enum DeclarationError {
     /// The declaration has no mapping type.
@@ -177,6 +178,7 @@ pub enum DeclarationError {
 }
 
 /// The kind of a simple extension declaration. Each kind has its own anchors.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeclarationKind {
     /// An extension type.
@@ -199,6 +201,7 @@ impl fmt::Display for DeclarationKind {
 }
 
 /// Errors when resolving a plan's extension references.
+#[non_exhaustive]
 #[derive(Debug, Error, PartialEq)]
 pub enum PlanExtensionsError {
     /// The plan does not declare a function with this anchor.
