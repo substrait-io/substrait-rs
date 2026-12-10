@@ -391,7 +391,8 @@ pub enum IntegerParameter {
         /// The right operand.
         right: Box<Self>,
     },
-    /// A ternary conditional, retained without selecting a branch.
+    /// A conditional expression (`? :` or `IF ... THEN ... ELSE`), retained without selecting a
+    /// branch.
     Conditional {
         /// The condition to test when evaluating the derivation.
         condition: Box<BooleanExpr>,

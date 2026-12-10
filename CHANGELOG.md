@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.67.0](https://github.com/substrait-io/substrait-rs/compare/v0.66.1...v0.67.0) - 2026-12-08
+
+### Added
+
+- *(deps,substrait)* [**breaking**] bump Substrait to v0.110.0 ([#651](https://github.com/substrait-io/substrait-rs/pull/651))
+
+## [0.66.1](https://github.com/substrait-io/substrait-rs/compare/v0.66.0...v0.66.1) - 2026-12-07
+
+### Fixed
+
+- *(deps)* include transitive Rust dependency updates ([#650](https://github.com/substrait-io/substrait-rs/pull/650))
+
+### Other
+
+- trim dependencies after extracting generated bindings ([#649](https://github.com/substrait-io/substrait-rs/pull/649))
+
+## [0.66.0](https://github.com/substrait-io/substrait-rs/compare/v0.65.0...v0.66.0) - 2026-12-04
+
+### Added
+
+- *(deps,substrait)* [**breaking**] bump substrait from `0.102.0` to `0.109.0` ([#626](https://github.com/substrait-io/substrait-rs/pull/626))
+- *(parse)* [**breaking**] look up scalar functions by signature ([#639](https://github.com/substrait-io/substrait-rs/pull/639))
+- *(parse)* [**breaking**] parse scalar argument types ([#638](https://github.com/substrait-io/substrait-rs/pull/638))
+- *(parse)* [**breaking**] retain conditional derivations and parse every core scalar ([#585](https://github.com/substrait-io/substrait-rs/pull/585))
+- *(parse)* [**breaking**] retain multiline scalar return derivations ([#584](https://github.com/substrait-io/substrait-rs/pull/584))
+- *(parse)* retain calls in numeric type parameters ([#583](https://github.com/substrait-io/substrait-rs/pull/583))
+- *(parse)* retain multiplication and division in numeric type parameters ([#630](https://github.com/substrait-io/substrait-rs/pull/630))
+- *(parse)* [**breaking**] retain addition and subtraction in numeric type parameters ([#572](https://github.com/substrait-io/substrait-rs/pull/572))
+- *(parse)* [**breaking**] parse type strings with the generated substrait-antlr parser ([#617](https://github.com/substrait-io/substrait-rs/pull/617))
+- parse function types in signatures ([#570](https://github.com/substrait-io/substrait-rs/pull/570))
+- load functions with nested symbolic return types ([#562](https://github.com/substrait-io/substrait-rs/pull/562))
+- load functions with named numeric return parameters ([#561](https://github.com/substrait-io/substrait-rs/pull/561))
+- load functions returning numbered type variables ([#560](https://github.com/substrait-io/substrait-rs/pull/560))
+
+### Fixed
+
+- *(parse)* reject type names as integer parameters ([#597](https://github.com/substrait-io/substrait-rs/pull/597))
+- validate numbered type variable tokens ([#602](https://github.com/substrait-io/substrait-rs/pull/602))
+- keep nullable and user-defined type strings parseable ([#557](https://github.com/substrait-io/substrait-rs/pull/557))
+- normalize built-in type names ([#558](https://github.com/substrait-io/substrait-rs/pull/558))
+
+### Other
+
+- *(deps,cargo)* bump the proto group across 1 directory with 2 updates ([#614](https://github.com/substrait-io/substrait-rs/pull/614))
+- *(deps,cargo)* bump the substrait group across 1 directory with 3 updates ([#624](https://github.com/substrait-io/substrait-rs/pull/624))
+- *(parse)* [**breaking**] construct types directly from ANTLR trees ([#635](https://github.com/substrait-io/substrait-rs/pull/635))
+- *(deps,cargo)* bump the cargo group across 1 directory with 2 updates ([#609](https://github.com/substrait-io/substrait-rs/pull/609))
+- parse type expressions from tokens ([#574](https://github.com/substrait-io/substrait-rs/pull/574))
+- introduce type syntax tokenization ([#573](https://github.com/substrait-io/substrait-rs/pull/573))
+- separate type expression parsing steps ([#571](https://github.com/substrait-io/substrait-rs/pull/571))
+- unify parsed type representations ([#565](https://github.com/substrait-io/substrait-rs/pull/565))
+
 ## [0.65.0](https://github.com/substrait-io/substrait-rs/compare/v0.64.1...v0.65.0) - 2026-08-27
 
 ### Added

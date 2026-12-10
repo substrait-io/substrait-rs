@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "substrait"
-version = "0.65.0"
+version = "0.67.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Cross-Language Serialization for Relational Algebra"
@@ -24,8 +24,8 @@ include = [
 [features]
 default = []
 embed-descriptor = ["substrait-prost/embed-descriptor"]
-extensions = ["dep:serde_yaml"]
-parse = ["dep:antlr4rust", "dep:hex", "dep:thiserror", "dep:serde_yaml", "dep:substrait-antlr", "semver"]
+extensions = []
+parse = ["dep:antlr4rust", "dep:hex", "dep:thiserror", "dep:serde_yaml", "dep:substrait-antlr", "dep:serde_json", "dep:indexmap", "semver"]
 protoc = ["substrait-prost/protoc"]
 protox = ["substrait-prost/protox"]
 semver = ["dep:semver"]
@@ -35,24 +35,25 @@ serde = ["substrait-prost/serde"]
 # Generated Substrait types, packaged from the spec. Pinned to an exact version
 # so the reported Substrait version (derived from this pin in build.rs) is
 # unambiguous. All of them track the same spec tag and are bumped together.
-substrait-prost = "=0.102.0"
-substrait-extensions = "=0.102.0"
-substrait-antlr = { version = "=0.102.0", optional = true }
-antlr4rust = { version = "0.5.2", optional = true }
+substrait-prost = "=0.110.0"
+substrait-extensions = "=0.110.0"
+substrait-antlr = { version = "=0.110.0", optional = true }
+antlr4rust = { version = "0.6.0", optional = true }
 hex = { version = "0.4.3", optional = true }
-prost = "0.14.1"
 semver = { version = "1.0.27", optional = true }
-serde = { version = "1.0.228", features = ["derive"] }
 # `preserve_order` is deliberately not enabled: it is a global feature, so
 # turning it on here would switch `serde_json::Map` to `indexmap::IndexMap`
 # for every crate in a downstream build with no way to opt out. Maps whose
 # order is significant use `indexmap` directly instead.
-serde_json = "1.0.145"
+serde_json = { version = "1.0.145", optional = true }
 serde_yaml = { version = "0.9.34", optional = true }
 thiserror = { version = "2.0.17", optional = true }
-indexmap = { version = "2.7.0", features = ["serde"] }
+indexmap = { version = "2.7.0", features = ["serde"], optional = true }
 
 [dev-dependencies]
+prost = "0.14.1"
+serde_json = "1.0.145"
+serde_yaml = "0.9.34"
 # Only used by the `embed-descriptor` reflection test.
 prost-types = "0.14.1"
 

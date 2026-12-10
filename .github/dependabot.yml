@@ -6,6 +6,8 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+    allow:
+      - dependency-type: "all"
     rebase-strategy: "disabled"
     commit-message:
       prefix: "chore(deps,cargo)"
