@@ -851,6 +851,28 @@ aggregate_functions:
     }
 
     #[test]
+    fn test_skipped_function_references_are_order_independent() {
+        // The unsupported implementation (a struct return type) is skipped along
+        // with the rest of its function, including the unresolved reference.
+        let supported = "      - args:\n          - value: i32\n        return: u!missing\n";
+        let unsupported = "      - args:\n          - value: i64\n        return: {field: i64}\n";
+        for section in ["scalar_functions", "aggregate_functions"] {
+            for impls in [
+                format!("{supported}{unsupported}"),
+                format!("{unsupported}{supported}"),
+            ] {
+                let yaml = format!(
+                    "urn: extension:example.com:skipped\n{section}:\n  - name: example\n    impls:\n{impls}"
+                );
+                let file = ExtensionFile::read_from_str(&yaml)
+                    .unwrap_or_else(|error| panic!("{section}: {error}\n{yaml}"));
+                assert_eq!(file.extension().scalar_functions().count(), 0);
+                assert_eq!(file.extension().aggregate_functions().count(), 0);
+            }
+        }
+    }
+
+    #[test]
     fn test_missing_argument_type_reference() {
         for argument in [
             "value: u!missing",

@@ -164,7 +164,8 @@ impl AggregateFunctionVariant {
         let max_set = maxset
             .map(|maxset| {
                 let value = maxset.0;
-                if value < 0.0 || value.fract() != 0.0 {
+                // `u64::MAX as f64` rounds up to 2^64, the first value out of range.
+                if value < 0.0 || value >= u64::MAX as f64 || value.fract() != 0.0 {
                     return Err(AggregateFunctionError::InvalidMaxSet { value });
                 }
                 Ok(value as u64)
@@ -272,7 +273,7 @@ mod tests {
 
     #[test]
     fn test_invalid_max_set() {
-        for value in [-1.0, 2.5] {
+        for value in [-1.0, 2.5, 2f64.powi(64)] {
             assert!(
                 matches!(
                     parse(RawImpl {
