@@ -42,6 +42,7 @@ pub use types::{
 };
 
 use crate::urn::Urn;
+use argument::ArgumentsItem;
 
 /// Errors for converting from YAML to [SimpleExtensions].
 #[derive(Debug, Error)]
@@ -86,4 +87,16 @@ pub enum SimpleExtensionsError {
         /// The repeated function signature, such as `add:i32_i32`
         signature: String,
     },
+}
+
+/// The signature of a function implementation, such as `add:i32_i32`.
+///
+/// See <https://substrait.io/extensions/#function-signature>.
+fn function_signature(name: &str, args: &[ArgumentsItem]) -> String {
+    let argument_signature = args
+        .iter()
+        .map(ArgumentsItem::short_name)
+        .collect::<Vec<_>>()
+        .join("_");
+    format!("{name}:{argument_signature}")
 }

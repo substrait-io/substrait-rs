@@ -11,10 +11,10 @@ use crate::text::simple_extensions::{
 
 use super::argument::ArgumentsItem;
 use super::extensions::TypeContext;
+use super::function_signature;
 use super::return_type::ReturnType;
 use super::scalar_functions::{
     NullabilityHandling, Options, ScalarFunctionError, ScalarFunctionVariant, VariadicBehavior,
-    function_signature,
 };
 use thiserror::Error;
 

@@ -12,6 +12,7 @@ use crate::text::simple_extensions::{
 
 use super::argument::{ArgumentsItem, ArgumentsItemError};
 use super::extensions::TypeContext;
+use super::function_signature;
 use super::return_type::ReturnType;
 use super::type_parser::TypeParseError;
 use super::types::ExtensionTypeError;
@@ -197,18 +198,6 @@ impl ScalarFunctionVariant {
                 .unwrap_or_default(),
         })
     }
-}
-
-/// The signature of a function implementation, such as `add:i32_i32`.
-///
-/// See <https://substrait.io/extensions/#function-signature>.
-pub(super) fn function_signature(name: &str, args: &[ArgumentsItem]) -> String {
-    let argument_signature = args
-        .iter()
-        .map(ArgumentsItem::short_name)
-        .collect::<Vec<_>>()
-        .join("_");
-    format!("{name}:{argument_signature}")
 }
 
 /// Parse a function argument and record the extension types its type references.
