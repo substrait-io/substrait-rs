@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.68.0](https://github.com/substrait-io/substrait-rs/compare/v0.67.0...v0.68.0) - 2026-12-11
+
+### Added
+
+- *(parse)* [**breaking**] retain broader boolean derivation conditions ([#644](https://github.com/substrait-io/substrait-rs/pull/644))
+
+### Other
+
+- *(deps,cargo)* bump the cargo group with 2 updates ([#661](https://github.com/substrait-io/substrait-rs/pull/661))
+- *(deps,cargo)* bump the cargo group with 4 updates ([#660](https://github.com/substrait-io/substrait-rs/pull/660))
+
 ## [0.67.0](https://github.com/substrait-io/substrait-rs/compare/v0.66.1...v0.67.0) - 2026-12-08
 
 ### Added
