@@ -97,6 +97,27 @@ impl Registry {
             .into_iter()
             .flat_map(move |extension| extension.scalar_function_overloads(name))
     }
+
+    /// Get an aggregate function implementation by URN and function signature,
+    /// such as `avg:fp64`.
+    pub fn get_aggregate_function(
+        &self,
+        urn: &Urn,
+        signature: &str,
+    ) -> Option<&super::AggregateFunctionVariant> {
+        self.get_extension(urn)?.get_aggregate_function(signature)
+    }
+
+    /// Get an iterator over the implementations of an aggregate function by URN and name.
+    pub fn aggregate_function_overloads<'a>(
+        &'a self,
+        urn: &Urn,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a super::AggregateFunctionVariant> {
+        self.get_extension(urn)
+            .into_iter()
+            .flat_map(move |extension| extension.aggregate_function_overloads(name))
+    }
 }
 
 #[cfg(test)]
@@ -703,6 +724,151 @@ scalar_functions:
                 registry.get_scalar_function(&urn, signature).is_some(),
                 "{signature}"
             );
+        }
+    }
+
+    #[test]
+    fn test_get_aggregate_function_by_signature() {
+        let yaml = r#"urn: extension:example.com:aggregates
+scalar_functions:
+  - name: example
+    impls:
+      - args:
+          - value: i32
+        return: i32
+aggregate_functions:
+  - name: example
+    impls:
+      - args:
+          - value: i64
+        decomposable: MANY
+        intermediate: struct<i64, i64>
+        return: fp64
+      - args:
+          - value: string
+        ordered: true
+        maxset: 1
+        return: string
+"#;
+        let file = ExtensionFile::read_from_str(yaml).unwrap();
+        let urn = file.urn().clone();
+        let registry = Registry::new(vec![file]).unwrap();
+
+        let decomposable = registry
+            .get_aggregate_function(&urn, "example:i64")
+            .unwrap();
+        assert_eq!(decomposable.return_type.to_string(), "fp64");
+        assert!(!decomposable.ordered);
+
+        let ordered = registry
+            .get_aggregate_function(&urn, "example:str")
+            .unwrap();
+        assert!(ordered.ordered);
+        assert_eq!(ordered.max_set, Some(1));
+
+        assert!(
+            registry
+                .get_aggregate_function(&urn, "example:i32")
+                .is_none()
+        );
+        assert!(registry.get_scalar_function(&urn, "example:i64").is_none());
+        assert_eq!(
+            registry
+                .aggregate_function_overloads(&urn, "example")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn test_duplicate_aggregate_signatures_are_rejected() {
+        let yaml = r#"urn: extension:example.com:duplicates
+aggregate_functions:
+  - name: example
+    impls:
+      - args:
+          - value: i32
+        return: i64
+      - args:
+          - value: i32?
+        decomposable: MANY
+        intermediate: i64
+        return: i64
+"#;
+        assert!(matches!(
+            ExtensionFile::read_from_str(yaml),
+            Err(SimpleExtensionsError::DuplicateFunctionSignature { signature })
+                if signature == "example:i32"
+        ));
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn test_core_aggregate_function_signatures() {
+        let registry = Registry::from_core_extensions();
+        let urn = |name: &str| Urn::from_str(&format!("extension:io.substrait:{name}")).unwrap();
+
+        for (name, signature) in [
+            ("functions_arithmetic", "avg:fp64"),
+            ("functions_aggregate_generic", "count:any"),
+            ("functions_aggregate_generic", "count:"),
+        ] {
+            assert!(
+                registry
+                    .get_aggregate_function(&urn(name), signature)
+                    .is_some(),
+                "{signature}"
+            );
+        }
+
+        for (name, signature) in [
+            ("functions_arithmetic", "quantile:req_req_i64_any"),
+            ("functions_string", "string_agg:str_str"),
+        ] {
+            let function = registry
+                .get_aggregate_function(&urn(name), signature)
+                .unwrap_or_else(|| panic!("{signature}"));
+            assert!(function.ordered, "{signature}");
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn test_core_aggregate_declarations_parse_without_skipping() {
+        for (urn, raw) in crate::extensions::EXTENSIONS.iter() {
+            let file = ExtensionFile::create(raw.clone()).unwrap();
+            let expected: usize = raw
+                .aggregate_functions
+                .iter()
+                .map(|function| function.impls.len())
+                .sum();
+            assert_eq!(
+                file.extension().aggregate_functions().count(),
+                expected,
+                "{urn}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_skipped_function_references_are_order_independent() {
+        // The unsupported implementation (a struct return type) is skipped along
+        // with the rest of its function, including the unresolved reference.
+        let supported = "      - args:\n          - value: i32\n        return: u!missing\n";
+        let unsupported = "      - args:\n          - value: i64\n        return: {field: i64}\n";
+        for section in ["scalar_functions", "aggregate_functions"] {
+            for impls in [
+                format!("{supported}{unsupported}"),
+                format!("{unsupported}{supported}"),
+            ] {
+                let yaml = format!(
+                    "urn: extension:example.com:skipped\n{section}:\n  - name: example\n    impls:\n{impls}"
+                );
+                let file = ExtensionFile::read_from_str(&yaml)
+                    .unwrap_or_else(|error| panic!("{section}: {error}\n{yaml}"));
+                assert_eq!(file.extension().scalar_functions().count(), 0);
+                assert_eq!(file.extension().aggregate_functions().count(), 0);
+            }
         }
     }
 
