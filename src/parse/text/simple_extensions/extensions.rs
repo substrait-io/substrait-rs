@@ -202,10 +202,7 @@ impl Parse<TypeContext> for RawExtensions {
             extension.add_type(&custom_type)?;
         }
 
-        // A skipped function contributes no type references, whichever of its
-        // implementations was unsupported, so restore the links recorded before it.
         for scalar_fn in scalar_functions {
-            let linked = ctx.linked.clone();
             match ScalarFunctionVariant::from_raw(scalar_fn, ctx) {
                 Ok(implementations) => {
                     for implementation in implementations {
@@ -215,14 +212,13 @@ impl Parse<TypeContext> for RawExtensions {
                 Err(ScalarFunctionError::NotYetImplemented(_)) => {
                     // Skip functions with unimplemented features (e.g., type derivations)
                     // These will be supported in a future update
-                    ctx.linked = linked;
+                    continue;
                 }
                 Err(e) => return Err(e.into()),
             }
         }
 
         for aggregate_fn in aggregate_functions {
-            let linked = ctx.linked.clone();
             match AggregateFunctionVariant::from_raw(aggregate_fn, ctx) {
                 Ok(implementations) => {
                     for implementation in implementations {
@@ -231,7 +227,7 @@ impl Parse<TypeContext> for RawExtensions {
                 }
                 Err(AggregateFunctionError::FunctionError(
                     ScalarFunctionError::NotYetImplemented(_),
-                )) => ctx.linked = linked,
+                )) => continue,
                 Err(e) => return Err(e.into()),
             }
         }
