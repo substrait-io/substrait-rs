@@ -12,6 +12,7 @@ use crate::text::simple_extensions::{
 
 use super::argument::{ArgumentsItem, ArgumentsItemError};
 use super::extensions::TypeContext;
+use super::function_signature;
 use super::return_type::ReturnType;
 use super::type_parser::TypeParseError;
 use super::types::ExtensionTypeError;
@@ -114,17 +115,11 @@ impl ScalarFunctionVariant {
     ///
     /// See <https://substrait.io/extensions/#function-signature>.
     pub fn signature(&self) -> String {
-        let argument_signature = self
-            .args
-            .iter()
-            .map(ArgumentsItem::short_name)
-            .collect::<Vec<_>>()
-            .join("_");
-        format!("{}:{argument_signature}", self.name)
+        function_signature(&self.name, &self.args)
     }
 
     /// Parse one implementation from raw YAML with the provided type context.
-    fn from_raw_impl(
+    pub(super) fn from_raw_impl(
         name: &str,
         description: Option<&str>,
         raw: RawImpl,
@@ -273,7 +268,7 @@ impl TryFrom<RawVariadicBehavior> for VariadicBehavior {
 
     fn try_from(raw: RawVariadicBehavior) -> Result<Self, Self::Error> {
         fn parse_bound(value: f64, field: &str) -> Result<u32, ScalarFunctionError> {
-            if value < 0.0 || value.fract() != 0.0 {
+            if value < 0.0 || value > f64::from(u32::MAX) || value.fract() != 0.0 {
                 return Err(ScalarFunctionError::InvalidVariadicBehavior {
                     field: field.to_string(),
                     value,
@@ -351,6 +346,13 @@ mod tests {
             (Some(7.2), None, "non-integer min"),
             (None, Some(3.5), "non-integer max"),
             (Some(5.0), Some(3.0), "min greater than max"),
+            (Some(4294967296.0), None, "min above u32::MAX"),
+            (None, Some(4294967296.0), "max above u32::MAX"),
+            (
+                Some(4294967296.0),
+                Some(4294967295.0),
+                "min greater than max after saturation",
+            ),
         ];
 
         for (min, max, description) in invalid_cases {
