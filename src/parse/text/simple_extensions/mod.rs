@@ -10,6 +10,7 @@
 //! * [`SimpleExtensions`] – the validated objects declared by a single
 //!   extension file.
 //! * [`CustomType`] / [`Type`] – type definitions and type expressions.
+//! * [`ArgumentType`] – value-argument types with function-signature short names.
 //! * [`ScalarFunctionVariant`] – parsed scalar function implementations, one per signature.
 //! * [`Registry`] – a reusable lookup structure that stores validated extension
 //!   files and exposes typed access to their contents.
@@ -34,8 +35,8 @@ pub use return_type::{Assignment, AssignmentValue, ReturnType};
 pub use scalar_functions::{NullabilityHandling, Options, ScalarFunctionVariant, VariadicBehavior};
 pub use type_parser::TypeParseError;
 pub use types::{
-    BinaryOp, CustomType, ExtensionTypeError, IntegerParameter, NumericFunction, Type, TypeKind,
-    TypeParameter,
+    ArgumentType, BinaryOp, CustomType, ExtensionTypeError, IntegerParameter, NumericFunction,
+    Type, TypeKind, TypeParameter,
 };
 
 use crate::urn::Urn;

@@ -6,7 +6,7 @@ use std::{collections::HashSet, ops::Deref};
 
 use thiserror::Error;
 
-use super::types::{ExtensionTypeError, Type, parse_struct_type};
+use super::types::{ArgumentType, ExtensionTypeError, Type, parse_struct_type};
 use crate::{
     parse::{Context, Parse},
     text::simple_extensions,
@@ -35,7 +35,7 @@ impl ArgumentsItem {
     pub fn short_name(&self) -> String {
         match self {
             ArgumentsItem::EnumArgument(_) => "req".to_string(),
-            ArgumentsItem::ValueArgument(value) => value.value().kind.short_name(),
+            ArgumentsItem::ValueArgument(value) => value.value().short_name(),
             ArgumentsItem::TypeArgument(_) => "type".to_string(),
         }
     }
@@ -255,8 +255,8 @@ pub struct ValueArg {
     /// Additional description for this argument.
     description: Option<String>,
 
-    /// A fully defined type or a type expression.
-    value: Type,
+    /// A value-argument type with a function-signature short name.
+    value: ArgumentType,
 
     /// Whether this argument is required to be a constant for invocation. For
     /// example, in some system a regular expression pattern would only be
@@ -282,7 +282,7 @@ impl ValueArg {
     /// Returns the type of this argument.
     ///
     /// See [`simple_extensions::ValueArg::value`].
-    pub fn value(&self) -> &Type {
+    pub fn value(&self) -> &ArgumentType {
         &self.value
     }
 
@@ -311,10 +311,10 @@ impl<C: Context> Parse<C> for simple_extensions::ValueArg {
 }
 
 /// Parse a value argument type, either a type string or an inline struct.
-fn parse_value_type(value: simple_extensions::Type) -> Result<Type, ExtensionTypeError> {
+fn parse_value_type(value: simple_extensions::Type) -> Result<ArgumentType, ExtensionTypeError> {
     match value {
-        simple_extensions::Type::String(type_string) => Type::parse(&type_string),
-        simple_extensions::Type::Object(field_map) => parse_struct_type(field_map),
+        simple_extensions::Type::String(type_string) => ArgumentType::parse(&type_string),
+        simple_extensions::Type::Object(field_map) => parse_struct_type(field_map)?.try_into(),
     }
 }
 
@@ -504,7 +504,7 @@ mod tests {
             }) => {
                 assert_eq!(name, Some("arg".to_string()));
                 assert_eq!(description, Some("desc".to_string()));
-                assert_eq!(value, Type::parse("i32").unwrap());
+                assert_eq!(value, ArgumentType::parse("i32").unwrap());
                 assert_eq!(constant, Some(true));
             }
             _ => unreachable!(),
@@ -541,7 +541,8 @@ mod tests {
         let ArgumentsItem::ValueArgument(argument) = item.parse(&mut TestContext)? else {
             unreachable!();
         };
-        let TypeKind::NamedStruct { fields } = argument.value.kind else {
+        assert_eq!(argument.value().short_name(), "struct");
+        let TypeKind::NamedStruct { fields } = Type::from(argument.value).kind else {
             panic!("expected a struct type");
         };
         assert_eq!(
@@ -746,7 +747,7 @@ mod tests {
         let item: ArgumentsItem = ValueArg {
             name: Some("arg".to_string()),
             description: Some("desc".to_string()),
-            value: Type::parse("varchar<L1>").unwrap(),
+            value: ArgumentType::parse("varchar<L1>").unwrap(),
             constant: Some(true),
         }
         .into();

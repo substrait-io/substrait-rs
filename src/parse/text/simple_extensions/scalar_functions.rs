@@ -212,7 +212,7 @@ fn parse_argument(
 ) -> Result<ArgumentsItem, ScalarFunctionError> {
     let argument = raw.parse(ctx)?;
     let argument_type = match &argument {
-        ArgumentsItem::ValueArgument(value) => value.value(),
+        ArgumentsItem::ValueArgument(value) => value.value().as_ref(),
         ArgumentsItem::TypeArgument(type_argument) => type_argument.type_(),
         ArgumentsItem::EnumArgument(_) => return Ok(argument),
     };
