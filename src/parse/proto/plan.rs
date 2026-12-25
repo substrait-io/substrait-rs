@@ -18,9 +18,9 @@ use crate::{
 
 /// A parsed [proto::Plan], linked to the [Registry] that defines its extensions.
 ///
-/// The version, simple extension URNs, and function declarations are parsed.
-/// Type and type-variation declarations are ignored. Relations are kept as
-/// protobuf for now, and other plan fields are not retained yet.
+/// The version, simple extension URNs, type declarations, and function
+/// declarations are parsed. Type-variation declarations are ignored.
+/// Relations are kept as protobuf for now, and other plan fields are not retained yet.
 pub struct Plan<'r> {
     version: Version,
     extensions: PlanExtensions<'r>,
@@ -36,7 +36,7 @@ impl<'r> Plan<'r> {
     }
 
     /// Returns the simple extensions this plan declares, used to resolve its
-    /// function references.
+    /// type and function references.
     pub fn extensions(&self) -> &PlanExtensions<'r> {
         &self.extensions
     }
@@ -69,7 +69,7 @@ pub enum PlanError {
 impl Registry {
     /// Parse a plan whose extensions are defined in this registry.
     ///
-    /// Function references are resolved when looked up through
+    /// Type and function references are resolved when looked up through
     /// [Plan::extensions], not while parsing.
     pub fn parse_plan(&self, plan: proto::Plan) -> Result<Plan<'_>, PlanError> {
         let proto::Plan {
@@ -149,14 +149,8 @@ mod tests {
 
     #[cfg(feature = "extensions")]
     #[test]
-    fn type_declarations_are_ignored() {
+    fn type_variation_declarations_are_ignored() {
         let registry = Registry::from_core_extensions();
-        let type_declaration =
-            declaration::MappingType::ExtensionType(declaration::ExtensionType {
-                extension_urn_reference: 99,
-                type_anchor: 7,
-                name: "point".to_string(),
-            });
         let variation_declaration =
             declaration::MappingType::ExtensionTypeVariation(declaration::ExtensionTypeVariation {
                 extension_urn_reference: 99,
@@ -165,16 +159,37 @@ mod tests {
             });
         let plan = registry
             .parse_plan(plan(vec![
-                type_declaration.clone(),
                 variation_declaration.clone(),
                 function(1, 7),
-                type_declaration,
                 variation_declaration,
             ]))
             .unwrap();
 
         let add = plan.extensions().scalar_function(7).unwrap();
         assert_eq!(add.signature(), "add:i32_i32");
+    }
+
+    #[test]
+    fn resolves_custom_type_from_plan() {
+        use crate::parse::text::simple_extensions::ExtensionFile;
+
+        let file = ExtensionFile::read_from_str(
+            "urn: extension:example.com:geometry\ntypes:\n  - name: point\n",
+        )
+        .unwrap();
+        let urn = file.urn().to_string();
+        let registry = Registry::new([file]).unwrap();
+        let mut raw = plan(vec![declaration::MappingType::ExtensionType(
+            declaration::ExtensionType {
+                extension_urn_reference: 1,
+                type_anchor: 0,
+                name: "point".to_string(),
+            },
+        )]);
+        raw.extension_urns[0].urn = urn;
+
+        let plan = registry.parse_plan(raw).unwrap();
+        assert_eq!(plan.extensions().get_type(0).unwrap().name, "point");
     }
 
     #[test]
