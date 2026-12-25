@@ -22,7 +22,10 @@ use crate::{
         proto::extensions::SimpleExtensionUrn,
         text::simple_extensions::{CustomType, Registry, ScalarFunctionVariant},
     },
-    proto::extensions::{SimpleExtensionDeclaration, simple_extension_declaration::MappingType},
+    proto::extensions::{
+        SimpleExtensionDeclaration,
+        simple_extension_declaration::{ExtensionFunction, ExtensionType, MappingType},
+    },
     urn::Urn,
 };
 
@@ -37,11 +40,11 @@ pub struct PlanExtensions<'r> {
     /// The registry that defines the extensions this plan refers to.
     registry: &'r Registry,
     simple_extensions: HashMap<Anchor<SimpleExtensionUrn>, Urn>,
-    functions: HashMap<u32, Declaration>,
-    types: HashMap<u32, Declaration>,
+    functions: HashMap<Anchor<ExtensionFunction>, Declaration>,
+    types: HashMap<Anchor<ExtensionType>, Declaration>,
 }
 
-/// What a plan declares for an anchor: a name in a simple extension.
+/// An extension declaration identified by its URN anchor and name.
 struct Declaration {
     urn_anchor: Anchor<SimpleExtensionUrn>,
     name: String,
@@ -89,35 +92,43 @@ impl<'r> PlanExtensions<'r> {
         &mut self,
         declaration: SimpleExtensionDeclaration,
     ) -> Result<(), DeclarationError> {
-        let (declarations, urn_reference, anchor, name, duplicate_error) =
-            match declaration.mapping_type {
-                None => return Err(DeclarationError::MissingMappingType),
-                Some(MappingType::ExtensionFunction(declared)) => (
-                    &mut self.functions,
-                    declared.extension_urn_reference,
-                    declared.function_anchor,
-                    declared.name,
-                    DeclarationError::DuplicateAnchor(declared.function_anchor),
-                ),
-                Some(MappingType::ExtensionType(declared)) => (
-                    &mut self.types,
-                    declared.extension_urn_reference,
-                    declared.type_anchor,
-                    declared.name,
-                    DeclarationError::DuplicateTypeAnchor(declared.type_anchor),
-                ),
-                Some(MappingType::ExtensionTypeVariation(_)) => return Ok(()),
-            };
-        let urn_anchor = Anchor::new(urn_reference);
-        if !self.simple_extensions.contains_key(&urn_anchor) {
-            return Err(DeclarationError::UndefinedSimpleExtension(urn_anchor));
-        }
-        match declarations.entry(anchor) {
-            Entry::Occupied(_) => Err(duplicate_error),
-            Entry::Vacant(entry) => {
-                entry.insert(Declaration { urn_anchor, name });
-                Ok(())
+        match declaration.mapping_type {
+            None => Err(DeclarationError::MissingMappingType),
+            Some(MappingType::ExtensionFunction(declared)) => {
+                let urn_anchor = Anchor::new(declared.extension_urn_reference);
+                if !self.simple_extensions.contains_key(&urn_anchor) {
+                    return Err(DeclarationError::UndefinedSimpleExtension(urn_anchor));
+                }
+                let function_anchor = Anchor::new(declared.function_anchor);
+                match self.functions.entry(function_anchor) {
+                    Entry::Occupied(_) => Err(DeclarationError::DuplicateAnchor(function_anchor)),
+                    Entry::Vacant(entry) => {
+                        entry.insert(Declaration {
+                            urn_anchor,
+                            name: declared.name,
+                        });
+                        Ok(())
+                    }
+                }
             }
+            Some(MappingType::ExtensionType(declared)) => {
+                let urn_anchor = Anchor::new(declared.extension_urn_reference);
+                if !self.simple_extensions.contains_key(&urn_anchor) {
+                    return Err(DeclarationError::UndefinedSimpleExtension(urn_anchor));
+                }
+                let type_anchor = Anchor::new(declared.type_anchor);
+                match self.types.entry(type_anchor) {
+                    Entry::Occupied(_) => Err(DeclarationError::DuplicateTypeAnchor(type_anchor)),
+                    Entry::Vacant(entry) => {
+                        entry.insert(Declaration {
+                            urn_anchor,
+                            name: declared.name,
+                        });
+                        Ok(())
+                    }
+                }
+            }
+            Some(MappingType::ExtensionTypeVariation(_)) => Ok(()),
         }
     }
 
@@ -126,10 +137,11 @@ impl<'r> PlanExtensions<'r> {
     /// Like function lookup, this checks the registry when called rather than
     /// while parsing the plan. Type and function anchors have separate namespaces.
     pub fn get_type(&self, type_reference: u32) -> Result<&'r CustomType, PlanExtensionsError> {
+        let type_anchor = Anchor::new(type_reference);
         let Declaration { urn_anchor, name } = self
             .types
-            .get(&type_reference)
-            .ok_or(PlanExtensionsError::UndeclaredType(type_reference))?;
+            .get(&type_anchor)
+            .ok_or(PlanExtensionsError::UndeclaredType(type_anchor))?;
         let urn = &self.simple_extensions[urn_anchor];
         self.registry
             .get_type(urn, name)
@@ -149,10 +161,11 @@ impl<'r> PlanExtensions<'r> {
         &self,
         function_reference: u32,
     ) -> Result<&'r ScalarFunctionVariant, PlanExtensionsError> {
+        let function_anchor = Anchor::new(function_reference);
         let Declaration { urn_anchor, name } = self
             .functions
-            .get(&function_reference)
-            .ok_or(PlanExtensionsError::UndeclaredFunction(function_reference))?;
+            .get(&function_anchor)
+            .ok_or(PlanExtensionsError::UndeclaredFunction(function_anchor))?;
         let urn = &self.simple_extensions[urn_anchor];
         self.registry.get_scalar_function(urn, name).ok_or_else(|| {
             PlanExtensionsError::UnknownScalarFunction {
@@ -177,11 +190,11 @@ pub enum DeclarationError {
 
     /// Another function declaration already uses this anchor.
     #[error("duplicate anchor `{0}` for extension function")]
-    DuplicateAnchor(u32),
+    DuplicateAnchor(Anchor<ExtensionFunction>),
 
     /// Another type declaration already uses this anchor.
     #[error("duplicate anchor `{0}` for extension type")]
-    DuplicateTypeAnchor(u32),
+    DuplicateTypeAnchor(Anchor<ExtensionType>),
 }
 
 /// Errors when resolving a plan's extension references.
@@ -190,7 +203,7 @@ pub enum DeclarationError {
 pub enum PlanExtensionsError {
     /// The plan does not declare a type with this anchor.
     #[error("no extension type is declared with anchor `{0}`")]
-    UndeclaredType(u32),
+    UndeclaredType(Anchor<ExtensionType>),
 
     /// The registry has no type with the declared name.
     #[error("type `{name}` not found in `{urn}`")]
@@ -203,7 +216,7 @@ pub enum PlanExtensionsError {
 
     /// The plan does not declare a function with this anchor.
     #[error("no extension function is declared with anchor `{0}`")]
-    UndeclaredFunction(u32),
+    UndeclaredFunction(Anchor<ExtensionFunction>),
 
     /// The registry has no scalar function with the declared signature.
     #[error("scalar function `{signature}` not found in `{urn}`")]
@@ -291,7 +304,7 @@ scalar_functions:
         );
         assert_eq!(
             extensions.scalar_function(9),
-            Err(PlanExtensionsError::UndeclaredFunction(9))
+            Err(PlanExtensionsError::UndeclaredFunction(Anchor::new(9)))
         );
     }
 
@@ -341,7 +354,7 @@ scalar_functions:
             );
             assert_eq!(
                 extensions.get_type(8),
-                Err(PlanExtensionsError::UndeclaredType(8))
+                Err(PlanExtensionsError::UndeclaredType(Anchor::new(8)))
             );
         }
     }
@@ -359,7 +372,7 @@ scalar_functions:
             .unwrap();
         assert_eq!(
             extensions.add_declaration(declare(type_declaration(1, 7, "other"))),
-            Err(DeclarationError::DuplicateTypeAnchor(7))
+            Err(DeclarationError::DuplicateTypeAnchor(Anchor::new(7)))
         );
     }
 
@@ -427,7 +440,7 @@ scalar_functions:
             .unwrap();
         assert_eq!(
             extensions.add_declaration(declare(function(1, 7, "add:i64_i64"))),
-            Err(DeclarationError::DuplicateAnchor(7))
+            Err(DeclarationError::DuplicateAnchor(Anchor::new(7)))
         );
     }
 }
