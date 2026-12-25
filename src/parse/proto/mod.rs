@@ -3,10 +3,7 @@
 //! Parsing of [proto](crate::proto) types.
 
 mod version;
-use std::{
-    collections::{HashMap, hash_map::Entry},
-    fmt,
-};
+use std::collections::{HashMap, hash_map::Entry};
 
 use thiserror::Error;
 
@@ -34,13 +31,12 @@ pub mod extensions;
 /// The simple extensions of a Substrait plan, linked to the [Registry] that
 /// defines them.
 ///
-/// This tracks the plan's simple extension URNs and declarations by anchor.
+/// This tracks the plan's simple extension URNs and function declarations by anchor.
+/// Type and type-variation declarations are ignored.
 pub struct PlanExtensions<'r> {
     /// The registry that defines the extensions this plan refers to.
     registry: &'r Registry,
     simple_extensions: HashMap<Anchor<SimpleExtensionUrn>, Urn>,
-    types: HashMap<u32, Declaration>,
-    type_variations: HashMap<u32, Declaration>,
     functions: HashMap<u32, Declaration>,
 }
 
@@ -58,8 +54,6 @@ impl<'r> PlanExtensions<'r> {
         Self {
             registry,
             simple_extensions: HashMap::new(),
-            types: HashMap::new(),
-            type_variations: HashMap::new(),
             functions: HashMap::new(),
         }
     }
@@ -86,47 +80,33 @@ impl<'r> PlanExtensions<'r> {
         self.simple_extensions.get(anchor)
     }
 
-    /// Record a simple extension declaration, rejecting a missing mapping
-    /// type, an undefined simple extension, or an anchor that is already
-    /// declared for the same kind of extension.
+    /// Record a function declaration, rejecting a missing mapping type,
+    /// an undefined simple extension, or a duplicate function anchor.
+    /// Type and type-variation declarations are ignored.
     pub(crate) fn add_declaration(
         &mut self,
         declaration: SimpleExtensionDeclaration,
     ) -> Result<(), DeclarationError> {
-        let (declarations, kind, urn_reference, anchor, name) = match declaration.mapping_type {
+        let declared = match declaration.mapping_type {
             None => return Err(DeclarationError::MissingMappingType),
-            Some(MappingType::ExtensionType(declared)) => (
-                &mut self.types,
-                DeclarationKind::Type,
-                declared.extension_urn_reference,
-                declared.type_anchor,
-                declared.name,
-            ),
-            Some(MappingType::ExtensionTypeVariation(declared)) => (
-                &mut self.type_variations,
-                DeclarationKind::TypeVariation,
-                declared.extension_urn_reference,
-                declared.type_variation_anchor,
-                declared.name,
-            ),
-            Some(MappingType::ExtensionFunction(declared)) => (
-                &mut self.functions,
-                DeclarationKind::Function,
-                declared.extension_urn_reference,
-                declared.function_anchor,
-                declared.name,
-            ),
+            Some(MappingType::ExtensionFunction(declared)) => declared,
+            Some(MappingType::ExtensionType(_) | MappingType::ExtensionTypeVariation(_)) => {
+                return Ok(());
+            }
         };
-        let urn_anchor = Anchor::new(urn_reference);
+        let urn_anchor = Anchor::new(declared.extension_urn_reference);
         let urn = self
             .simple_extensions
             .get(&urn_anchor)
             .ok_or(DeclarationError::UndefinedSimpleExtension(urn_anchor))?
             .clone();
-        match declarations.entry(anchor) {
-            Entry::Occupied(_) => Err(DeclarationError::DuplicateAnchor { kind, anchor }),
+        match self.functions.entry(declared.function_anchor) {
+            Entry::Occupied(_) => Err(DeclarationError::DuplicateAnchor(declared.function_anchor)),
             Entry::Vacant(entry) => {
-                entry.insert(Declaration { urn, name });
+                entry.insert(Declaration {
+                    urn,
+                    name: declared.name,
+                });
                 Ok(())
             }
         }
@@ -167,37 +147,9 @@ pub enum DeclarationError {
     #[error("undefined reference to simple extension with anchor `{0}`")]
     UndefinedSimpleExtension(Anchor<SimpleExtensionUrn>),
 
-    /// Another declaration of the same kind already uses this anchor.
-    #[error("duplicate anchor `{anchor}` for extension {kind}")]
-    DuplicateAnchor {
-        /// The kind of declaration.
-        kind: DeclarationKind,
-        /// The repeated anchor.
-        anchor: u32,
-    },
-}
-
-/// The kind of a simple extension declaration. Each kind has its own anchors.
-#[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeclarationKind {
-    /// An extension type.
-    Type,
-    /// An extension type variation.
-    TypeVariation,
-    /// An extension function.
-    Function,
-}
-
-impl fmt::Display for DeclarationKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let kind = match self {
-            Self::Type => "type",
-            Self::TypeVariation => "type variation",
-            Self::Function => "function",
-        };
-        f.write_str(kind)
-    }
+    /// Another function declaration already uses this anchor.
+    #[error("duplicate anchor `{0}` for extension function")]
+    DuplicateAnchor(u32),
 }
 
 /// Errors when resolving a plan's extension references.
@@ -315,26 +267,7 @@ scalar_functions:
             .unwrap();
         assert_eq!(
             extensions.add_declaration(declare(function(1, 7, "add:i64_i64"))),
-            Err(DeclarationError::DuplicateAnchor {
-                kind: DeclarationKind::Function,
-                anchor: 7
-            })
+            Err(DeclarationError::DuplicateAnchor(7))
         );
-
-        let other_kinds = [
-            MappingType::ExtensionType(declaration::ExtensionType {
-                extension_urn_reference: 1,
-                type_anchor: 7,
-                name: "point".to_string(),
-            }),
-            MappingType::ExtensionTypeVariation(declaration::ExtensionTypeVariation {
-                extension_urn_reference: 1,
-                type_variation_anchor: 7,
-                name: "dictionary".to_string(),
-            }),
-        ];
-        for mapping_type in other_kinds {
-            extensions.add_declaration(declare(mapping_type)).unwrap();
-        }
     }
 }

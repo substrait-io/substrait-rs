@@ -18,7 +18,8 @@ use crate::{
 
 /// A parsed [proto::Plan], linked to the [Registry] that defines its extensions.
 ///
-/// The version and simple extensions are parsed. Relations are kept as
+/// The version, simple extension URNs, and function declarations are parsed.
+/// Type and type-variation declarations are ignored. Relations are kept as
 /// protobuf for now, and other plan fields are not retained yet.
 pub struct Plan<'r> {
     version: Version,
@@ -142,6 +143,36 @@ mod tests {
 
         assert_eq!(plan.version().version(), &version::semver());
         assert_eq!(plan.relations().len(), 1);
+        let add = plan.extensions().scalar_function(7).unwrap();
+        assert_eq!(add.signature(), "add:i32_i32");
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn type_declarations_are_ignored() {
+        let registry = Registry::from_core_extensions();
+        let type_declaration =
+            declaration::MappingType::ExtensionType(declaration::ExtensionType {
+                extension_urn_reference: 99,
+                type_anchor: 7,
+                name: "point".to_string(),
+            });
+        let variation_declaration =
+            declaration::MappingType::ExtensionTypeVariation(declaration::ExtensionTypeVariation {
+                extension_urn_reference: 99,
+                type_variation_anchor: 7,
+                name: "dictionary".to_string(),
+            });
+        let plan = registry
+            .parse_plan(plan(vec![
+                type_declaration.clone(),
+                variation_declaration.clone(),
+                function(1, 7),
+                type_declaration,
+                variation_declaration,
+            ]))
+            .unwrap();
+
         let add = plan.extensions().scalar_function(7).unwrap();
         assert_eq!(add.signature(), "add:i32_i32");
     }
