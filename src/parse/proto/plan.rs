@@ -71,6 +71,12 @@ impl Registry {
     ///
     /// Type and function references are resolved when looked up through
     /// [Plan::extensions], not while parsing.
+    ///
+    /// Only the version, simple extension URNs, type and function declarations,
+    /// and protobuf relations are retained. Other plan fields are discarded,
+    /// including advanced extensions, expected type URLs, parameter bindings,
+    /// type aliases, execution behavior, and named lambdas.
+    /// Relations are not validated or resolved.
     pub fn parse_plan(&self, plan: proto::Plan) -> Result<Plan<'_>, PlanError> {
         let proto::Plan {
             version,

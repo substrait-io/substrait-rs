@@ -43,7 +43,7 @@ pub struct PlanExtensions<'r> {
 
 /// What a plan declares for an anchor: a name in a simple extension.
 struct Declaration {
-    urn: Urn,
+    urn_anchor: Anchor<SimpleExtensionUrn>,
     name: String,
 }
 
@@ -109,15 +109,13 @@ impl<'r> PlanExtensions<'r> {
                 Some(MappingType::ExtensionTypeVariation(_)) => return Ok(()),
             };
         let urn_anchor = Anchor::new(urn_reference);
-        let urn = self
-            .simple_extensions
-            .get(&urn_anchor)
-            .ok_or(DeclarationError::UndefinedSimpleExtension(urn_anchor))?
-            .clone();
+        if !self.simple_extensions.contains_key(&urn_anchor) {
+            return Err(DeclarationError::UndefinedSimpleExtension(urn_anchor));
+        }
         match declarations.entry(anchor) {
             Entry::Occupied(_) => Err(duplicate_error),
             Entry::Vacant(entry) => {
-                entry.insert(Declaration { urn, name });
+                entry.insert(Declaration { urn_anchor, name });
                 Ok(())
             }
         }
@@ -128,10 +126,11 @@ impl<'r> PlanExtensions<'r> {
     /// Like function lookup, this checks the registry when called rather than
     /// while parsing the plan. Type and function anchors have separate namespaces.
     pub fn get_type(&self, type_reference: u32) -> Result<&'r CustomType, PlanExtensionsError> {
-        let Declaration { urn, name } = self
+        let Declaration { urn_anchor, name } = self
             .types
             .get(&type_reference)
             .ok_or(PlanExtensionsError::UndeclaredType(type_reference))?;
+        let urn = &self.simple_extensions[urn_anchor];
         self.registry
             .get_type(urn, name)
             .ok_or_else(|| PlanExtensionsError::UnknownType {
@@ -150,10 +149,11 @@ impl<'r> PlanExtensions<'r> {
         &self,
         function_reference: u32,
     ) -> Result<&'r ScalarFunctionVariant, PlanExtensionsError> {
-        let Declaration { urn, name } = self
+        let Declaration { urn_anchor, name } = self
             .functions
             .get(&function_reference)
             .ok_or(PlanExtensionsError::UndeclaredFunction(function_reference))?;
+        let urn = &self.simple_extensions[urn_anchor];
         self.registry.get_scalar_function(urn, name).ok_or_else(|| {
             PlanExtensionsError::UnknownScalarFunction {
                 urn: urn.clone(),
@@ -360,6 +360,53 @@ scalar_functions:
         assert_eq!(
             extensions.add_declaration(declare(type_declaration(1, 7, "other"))),
             Err(DeclarationError::DuplicateTypeAnchor(7))
+        );
+    }
+
+    #[test]
+    fn declarations_reference_one_stored_urn() {
+        let registry = Registry::new([]).unwrap();
+        let mut extensions = PlanExtensions::new(&registry);
+        let urn = format!("extension:example.com:{}", "x".repeat(4096));
+        extensions
+            .parse(proto::extensions::SimpleExtensionUrn {
+                extension_urn_anchor: 1,
+                urn: urn.clone(),
+            })
+            .unwrap();
+
+        for anchor in 0..128 {
+            extensions
+                .add_declaration(declare(function(1, anchor, "unknown:i32")))
+                .unwrap();
+            extensions
+                .add_declaration(declare(type_declaration(1, anchor, "unknown")))
+                .unwrap();
+        }
+
+        assert_eq!(extensions.simple_extensions.len(), 1);
+        assert_eq!(extensions.functions.len(), 128);
+        assert_eq!(extensions.types.len(), 128);
+        for declaration in extensions
+            .functions
+            .values()
+            .chain(extensions.types.values())
+        {
+            assert_eq!(declaration.urn_anchor, Anchor::new(1));
+        }
+        assert_eq!(
+            extensions.get_type(127),
+            Err(PlanExtensionsError::UnknownType {
+                urn: Urn::from_str(&urn).unwrap(),
+                name: "unknown".to_string(),
+            })
+        );
+        assert_eq!(
+            extensions.scalar_function(127),
+            Err(PlanExtensionsError::UnknownScalarFunction {
+                urn: Urn::from_str(&urn).unwrap(),
+                signature: "unknown:i32".to_string(),
+            })
         );
     }
 
