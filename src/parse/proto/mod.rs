@@ -42,7 +42,7 @@ pub struct PlanExtensions<'r> {
 
 /// What a plan declares for an anchor: a name in a simple extension.
 struct Declaration {
-    urn: Urn,
+    urn_anchor: Anchor<SimpleExtensionUrn>,
     name: String,
 }
 
@@ -95,16 +95,14 @@ impl<'r> PlanExtensions<'r> {
             }
         };
         let urn_anchor = Anchor::new(declared.extension_urn_reference);
-        let urn = self
-            .simple_extensions
-            .get(&urn_anchor)
-            .ok_or(DeclarationError::UndefinedSimpleExtension(urn_anchor))?
-            .clone();
+        if !self.simple_extensions.contains_key(&urn_anchor) {
+            return Err(DeclarationError::UndefinedSimpleExtension(urn_anchor));
+        }
         match self.functions.entry(declared.function_anchor) {
             Entry::Occupied(_) => Err(DeclarationError::DuplicateAnchor(declared.function_anchor)),
             Entry::Vacant(entry) => {
                 entry.insert(Declaration {
-                    urn,
+                    urn_anchor,
                     name: declared.name,
                 });
                 Ok(())
@@ -122,10 +120,11 @@ impl<'r> PlanExtensions<'r> {
         &self,
         function_reference: u32,
     ) -> Result<&'r ScalarFunctionVariant, PlanExtensionsError> {
-        let Declaration { urn, name } = self
+        let Declaration { urn_anchor, name } = self
             .functions
             .get(&function_reference)
             .ok_or(PlanExtensionsError::UndeclaredFunction(function_reference))?;
+        let urn = &self.simple_extensions[urn_anchor];
         self.registry.get_scalar_function(urn, name).ok_or_else(|| {
             PlanExtensionsError::UnknownScalarFunction {
                 urn: urn.clone(),
@@ -247,6 +246,38 @@ scalar_functions:
         assert_eq!(
             extensions.scalar_function(9),
             Err(PlanExtensionsError::UndeclaredFunction(9))
+        );
+    }
+
+    #[test]
+    fn declarations_reference_one_stored_urn() {
+        let registry = Registry::new([]).unwrap();
+        let mut extensions = PlanExtensions::new(&registry);
+        let urn = format!("extension:example.com:{}", "x".repeat(4096));
+        extensions
+            .parse(proto::extensions::SimpleExtensionUrn {
+                extension_urn_anchor: 1,
+                urn: urn.clone(),
+            })
+            .unwrap();
+
+        for anchor in 0..128 {
+            extensions
+                .add_declaration(declare(function(1, anchor, "unknown:i32")))
+                .unwrap();
+        }
+
+        assert_eq!(extensions.simple_extensions.len(), 1);
+        assert_eq!(extensions.functions.len(), 128);
+        for declaration in extensions.functions.values() {
+            assert_eq!(declaration.urn_anchor, Anchor::new(1));
+        }
+        assert_eq!(
+            extensions.scalar_function(127),
+            Err(PlanExtensionsError::UnknownScalarFunction {
+                urn: Urn::from_str(&urn).unwrap(),
+                signature: "unknown:i32".to_string(),
+            })
         );
     }
 
