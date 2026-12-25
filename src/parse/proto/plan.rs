@@ -19,7 +19,7 @@ use crate::{
 /// A parsed [proto::Plan], linked to the [Registry] that defines its extensions.
 ///
 /// The version, simple extension URNs, type declarations, and function
-/// declarations are parsed. Type-variation declarations are ignored.
+/// declarations are parsed. Type-variation declarations return an unsupported-feature error.
 /// Relations are kept as protobuf for now, and other plan fields are not retained yet.
 pub struct Plan<'r> {
     version: Version,
@@ -71,6 +71,7 @@ impl Registry {
     ///
     /// Type and function references are resolved when looked up through
     /// [Plan::extensions], not while parsing.
+    /// Type-variation declarations return an unsupported-feature error.
     ///
     /// Only the version, simple extension URNs, type and function declarations,
     /// and protobuf relations are retained. Other plan fields are discarded,
@@ -153,26 +154,22 @@ mod tests {
         assert_eq!(add.signature(), "add:i32_i32");
     }
 
-    #[cfg(feature = "extensions")]
     #[test]
-    fn type_variation_declarations_are_ignored() {
-        let registry = Registry::from_core_extensions();
-        let variation_declaration =
+    fn rejects_type_variation_declarations() {
+        let registry = Registry::new([]).unwrap();
+        let declaration =
             declaration::MappingType::ExtensionTypeVariation(declaration::ExtensionTypeVariation {
-                extension_urn_reference: 99,
+                extension_urn_reference: 1,
                 type_variation_anchor: 7,
                 name: "dictionary".to_string(),
             });
-        let plan = registry
-            .parse_plan(plan(vec![
-                variation_declaration.clone(),
-                function(1, 7),
-                variation_declaration,
-            ]))
-            .unwrap();
 
-        let add = plan.extensions().scalar_function(7).unwrap();
-        assert_eq!(add.signature(), "add:i32_i32");
+        assert_eq!(
+            registry.parse_plan(plan(vec![declaration])).err(),
+            Some(PlanError::Declaration(
+                DeclarationError::UnsupportedTypeVariation
+            ))
+        );
     }
 
     #[test]

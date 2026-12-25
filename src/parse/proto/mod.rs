@@ -35,7 +35,7 @@ pub mod extensions;
 /// defines them.
 ///
 /// This tracks the plan's simple extension URNs, types, and functions by anchor.
-/// Type-variation declarations are ignored.
+/// Type-variation declarations are unsupported and return an error.
 pub struct PlanExtensions<'r> {
     /// The registry that defines the extensions this plan refers to.
     registry: &'r Registry,
@@ -87,7 +87,7 @@ impl<'r> PlanExtensions<'r> {
 
     /// Record a type or function declaration, rejecting a missing mapping type,
     /// an undefined simple extension, or a duplicate anchor within its kind.
-    /// Type-variation declarations are ignored.
+    /// Type-variation declarations return an unsupported-feature error.
     pub(crate) fn add_declaration(
         &mut self,
         declaration: SimpleExtensionDeclaration,
@@ -128,7 +128,9 @@ impl<'r> PlanExtensions<'r> {
                     }
                 }
             }
-            Some(MappingType::ExtensionTypeVariation(_)) => Ok(()),
+            Some(MappingType::ExtensionTypeVariation(_)) => {
+                Err(DeclarationError::UnsupportedTypeVariation)
+            }
         }
     }
 
@@ -183,6 +185,10 @@ pub enum DeclarationError {
     /// The declaration has no mapping type.
     #[error("simple extension declaration must have a mapping type")]
     MissingMappingType,
+
+    /// Type-variation declarations are not yet supported.
+    #[error("type-variation declarations are not yet supported")]
+    UnsupportedTypeVariation,
 
     /// The declaration refers to a simple extension the plan does not define.
     #[error("undefined reference to simple extension with anchor `{0}`")]
