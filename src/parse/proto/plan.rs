@@ -19,8 +19,8 @@ use crate::{
 /// A parsed [proto::Plan], linked to the [Registry] that defines its extensions.
 ///
 /// The version, simple extension URNs, and function declarations are parsed.
-/// Type and type-variation declarations are ignored. Relations are kept as
-/// protobuf for now, and other plan fields are not retained yet.
+/// Type and type-variation declarations return an unsupported-feature error.
+/// Relations are kept as protobuf for now, and other plan fields are not retained yet.
 pub struct Plan<'r> {
     version: Version,
     extensions: PlanExtensions<'r>,
@@ -71,6 +71,7 @@ impl Registry {
     ///
     /// Function references are resolved when looked up through
     /// [Plan::extensions], not while parsing.
+    /// Type and type-variation declarations return an unsupported-feature error.
     ///
     /// Only the version, simple extension URNs, function declarations, and
     /// protobuf relations are retained. Other plan fields are discarded,
@@ -153,34 +154,37 @@ mod tests {
         assert_eq!(add.signature(), "add:i32_i32");
     }
 
-    #[cfg(feature = "extensions")]
     #[test]
-    fn type_declarations_are_ignored() {
-        let registry = Registry::from_core_extensions();
-        let type_declaration =
-            declaration::MappingType::ExtensionType(declaration::ExtensionType {
-                extension_urn_reference: 99,
-                type_anchor: 7,
-                name: "point".to_string(),
-            });
-        let variation_declaration =
+    fn rejects_type_declarations() {
+        let registry = Registry::new([]).unwrap();
+        let declaration = declaration::MappingType::ExtensionType(declaration::ExtensionType {
+            extension_urn_reference: 1,
+            type_anchor: 7,
+            name: "point".to_string(),
+        });
+
+        assert_eq!(
+            registry.parse_plan(plan(vec![declaration])).err(),
+            Some(PlanError::Declaration(DeclarationError::UnsupportedType))
+        );
+    }
+
+    #[test]
+    fn rejects_type_variation_declarations() {
+        let registry = Registry::new([]).unwrap();
+        let declaration =
             declaration::MappingType::ExtensionTypeVariation(declaration::ExtensionTypeVariation {
-                extension_urn_reference: 99,
+                extension_urn_reference: 1,
                 type_variation_anchor: 7,
                 name: "dictionary".to_string(),
             });
-        let plan = registry
-            .parse_plan(plan(vec![
-                type_declaration.clone(),
-                variation_declaration.clone(),
-                function(1, 7),
-                type_declaration,
-                variation_declaration,
-            ]))
-            .unwrap();
 
-        let add = plan.extensions().scalar_function(7).unwrap();
-        assert_eq!(add.signature(), "add:i32_i32");
+        assert_eq!(
+            registry.parse_plan(plan(vec![declaration])).err(),
+            Some(PlanError::Declaration(
+                DeclarationError::UnsupportedTypeVariation
+            ))
+        );
     }
 
     #[test]
