@@ -22,7 +22,10 @@ use crate::{
         proto::extensions::SimpleExtensionUrn,
         text::simple_extensions::{Registry, ScalarFunctionVariant},
     },
-    proto::extensions::{SimpleExtensionDeclaration, simple_extension_declaration::MappingType},
+    proto::extensions::{
+        SimpleExtensionDeclaration,
+        simple_extension_declaration::{ExtensionFunction, MappingType},
+    },
     urn::Urn,
 };
 
@@ -37,10 +40,10 @@ pub struct PlanExtensions<'r> {
     /// The registry that defines the extensions this plan refers to.
     registry: &'r Registry,
     simple_extensions: HashMap<Anchor<SimpleExtensionUrn>, Urn>,
-    functions: HashMap<u32, Declaration>,
+    functions: HashMap<Anchor<ExtensionFunction>, Declaration>,
 }
 
-/// What a plan declares for an anchor: a name in a simple extension.
+/// An extension declaration identified by its URN anchor and name.
 struct Declaration {
     urn_anchor: Anchor<SimpleExtensionUrn>,
     name: String,
@@ -98,8 +101,9 @@ impl<'r> PlanExtensions<'r> {
         if !self.simple_extensions.contains_key(&urn_anchor) {
             return Err(DeclarationError::UndefinedSimpleExtension(urn_anchor));
         }
-        match self.functions.entry(declared.function_anchor) {
-            Entry::Occupied(_) => Err(DeclarationError::DuplicateAnchor(declared.function_anchor)),
+        let function_anchor = Anchor::new(declared.function_anchor);
+        match self.functions.entry(function_anchor) {
+            Entry::Occupied(_) => Err(DeclarationError::DuplicateAnchor(function_anchor)),
             Entry::Vacant(entry) => {
                 entry.insert(Declaration {
                     urn_anchor,
@@ -120,10 +124,11 @@ impl<'r> PlanExtensions<'r> {
         &self,
         function_reference: u32,
     ) -> Result<&'r ScalarFunctionVariant, PlanExtensionsError> {
+        let function_anchor = Anchor::new(function_reference);
         let Declaration { urn_anchor, name } = self
             .functions
-            .get(&function_reference)
-            .ok_or(PlanExtensionsError::UndeclaredFunction(function_reference))?;
+            .get(&function_anchor)
+            .ok_or(PlanExtensionsError::UndeclaredFunction(function_anchor))?;
         let urn = &self.simple_extensions[urn_anchor];
         self.registry.get_scalar_function(urn, name).ok_or_else(|| {
             PlanExtensionsError::UnknownScalarFunction {
@@ -148,7 +153,7 @@ pub enum DeclarationError {
 
     /// Another function declaration already uses this anchor.
     #[error("duplicate anchor `{0}` for extension function")]
-    DuplicateAnchor(u32),
+    DuplicateAnchor(Anchor<ExtensionFunction>),
 }
 
 /// Errors when resolving a plan's extension references.
@@ -157,7 +162,7 @@ pub enum DeclarationError {
 pub enum PlanExtensionsError {
     /// The plan does not declare a function with this anchor.
     #[error("no extension function is declared with anchor `{0}`")]
-    UndeclaredFunction(u32),
+    UndeclaredFunction(Anchor<ExtensionFunction>),
 
     /// The registry has no scalar function with the declared signature.
     #[error("scalar function `{signature}` not found in `{urn}`")]
@@ -245,7 +250,7 @@ scalar_functions:
         );
         assert_eq!(
             extensions.scalar_function(9),
-            Err(PlanExtensionsError::UndeclaredFunction(9))
+            Err(PlanExtensionsError::UndeclaredFunction(Anchor::new(9)))
         );
     }
 
@@ -298,7 +303,7 @@ scalar_functions:
             .unwrap();
         assert_eq!(
             extensions.add_declaration(declare(function(1, 7, "add:i64_i64"))),
-            Err(DeclarationError::DuplicateAnchor(7))
+            Err(DeclarationError::DuplicateAnchor(Anchor::new(7)))
         );
     }
 }
