@@ -27,7 +27,7 @@ jobs:
         id: rust-toolchain
         with:
           components: llvm-tools-preview
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-llvm-cov
       - id: cargo-llvm-cov-version
