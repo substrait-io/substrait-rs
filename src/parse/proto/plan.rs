@@ -6,7 +6,6 @@ use thiserror::Error;
 
 use crate::{
     parse::{
-        Context as _,
         proto::{
             DeclarationError, PlanExtensions, Version, VersionError,
             extensions::SimpleExtensionUrnError,
@@ -89,13 +88,7 @@ impl Registry {
 
         let version = Version::try_from(version.ok_or(VersionError::Missing)?)?;
 
-        let mut plan_extensions = PlanExtensions::new(self);
-        for extension_urn in extension_urns {
-            plan_extensions.parse(extension_urn)?;
-        }
-        for declaration in extensions {
-            plan_extensions.add_declaration(declaration)?;
-        }
+        let plan_extensions = PlanExtensions::parse(self, extension_urns, extensions)?;
 
         Ok(Plan {
             version,
@@ -197,6 +190,36 @@ mod tests {
         assert_eq!(
             registry.parse_plan(plan).err(),
             Some(PlanError::Version(VersionError::Missing))
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_extension_urn_anchors() {
+        let registry = Registry::new([]).unwrap();
+        let mut raw = plan(vec![]);
+        raw.extension_urns.push(raw.extension_urns[0].clone());
+
+        assert_eq!(
+            registry.parse_plan(raw).err(),
+            Some(PlanError::SimpleExtensionUrn(
+                SimpleExtensionUrnError::Context(
+                    crate::parse::context::ContextError::DuplicateSimpleExtension(Anchor::new(1))
+                )
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_function_anchors() {
+        let registry = Registry::new([]).unwrap();
+
+        assert_eq!(
+            registry
+                .parse_plan(plan(vec![function(1, 7), function(1, 7)]))
+                .err(),
+            Some(PlanError::Declaration(DeclarationError::DuplicateAnchor(
+                Anchor::new(7)
+            )))
         );
     }
 
