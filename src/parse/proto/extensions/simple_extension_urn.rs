@@ -112,10 +112,9 @@ mod tests {
     #[test]
     fn invalid_urn() {
         let registry = Registry::new([]).unwrap();
-        let mut context = PlanExtensions::parse(&registry, [], []).unwrap();
         let simple_extension_urn = proto::extensions::SimpleExtensionUrn::default();
         assert_eq!(
-            simple_extension_urn.parse(&mut context),
+            simple_extension_urn.parse(&mut PlanExtensions::parse(&registry, [], []).unwrap()),
             Err(SimpleExtensionUrnError::InvalidUrn(InvalidUrn))
         );
         let simple_extension_urn = proto::extensions::SimpleExtensionUrn {
@@ -123,7 +122,7 @@ mod tests {
             urn: "urn::".to_string(),
         };
         assert_eq!(
-            simple_extension_urn.parse(&mut context),
+            simple_extension_urn.parse(&mut PlanExtensions::parse(&registry, [], []).unwrap()),
             Err(SimpleExtensionUrnError::InvalidUrn(InvalidUrn))
         );
     }
