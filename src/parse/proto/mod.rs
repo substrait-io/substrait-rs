@@ -171,8 +171,9 @@ impl<'r> PlanExtensions<'r> {
     /// `function_reference` of a scalar function expression, to its definition
     /// in the registry.
     ///
-    /// Function anchors are shared by all kinds of functions. An anchor that
-    /// declares an aggregate or window function is not found here.
+    /// Function anchors are shared by all kinds of functions. This lookup searches
+    /// only scalar functions and returns [PlanExtensionsError::UnknownScalarFunction]
+    /// if the declared signature has no matching scalar definition.
     pub fn scalar_function(
         &self,
         function_reference: u32,
