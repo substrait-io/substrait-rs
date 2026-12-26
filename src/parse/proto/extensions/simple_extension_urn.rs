@@ -98,8 +98,9 @@ mod tests {
             extension_urn_anchor: 1,
             urn: "extension:substrait-rs:test".to_string(),
         };
-        let simple_extension_urn =
-            simple_extension_urn.parse(&mut PlanExtensions::new(&Registry::new([]).unwrap()))?;
+        let registry = Registry::new([]).unwrap();
+        let mut context = PlanExtensions::parse(&registry, [], []).unwrap();
+        let simple_extension_urn = simple_extension_urn.parse(&mut context)?;
         assert_eq!(simple_extension_urn.anchor(), Anchor::new(1));
         assert_eq!(
             simple_extension_urn.urn().to_string().as_str(),
@@ -110,9 +111,11 @@ mod tests {
 
     #[test]
     fn invalid_urn() {
+        let registry = Registry::new([]).unwrap();
+        let mut context = PlanExtensions::parse(&registry, [], []).unwrap();
         let simple_extension_urn = proto::extensions::SimpleExtensionUrn::default();
         assert_eq!(
-            simple_extension_urn.parse(&mut PlanExtensions::new(&Registry::new([]).unwrap())),
+            simple_extension_urn.parse(&mut context),
             Err(SimpleExtensionUrnError::InvalidUrn(InvalidUrn))
         );
         let simple_extension_urn = proto::extensions::SimpleExtensionUrn {
@@ -120,7 +123,7 @@ mod tests {
             urn: "urn::".to_string(),
         };
         assert_eq!(
-            simple_extension_urn.parse(&mut PlanExtensions::new(&Registry::new([]).unwrap())),
+            simple_extension_urn.parse(&mut context),
             Err(SimpleExtensionUrnError::InvalidUrn(InvalidUrn))
         );
     }
@@ -128,7 +131,7 @@ mod tests {
     #[test]
     fn duplicate_simple_extension() {
         let registry = Registry::new([]).unwrap();
-        let mut ctx = PlanExtensions::new(&registry);
+        let mut ctx = PlanExtensions::parse(&registry, [], []).unwrap();
         let simple_extension_urn = proto::extensions::SimpleExtensionUrn {
             extension_urn_anchor: 1,
             urn: "extension:substrait-rs:test".to_string(),

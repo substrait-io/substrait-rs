@@ -17,7 +17,7 @@ pub use plan::{Plan, PlanError};
 
 use crate::{
     parse::{
-        Anchor,
+        Anchor, Context as _,
         context::ContextError,
         proto::extensions::SimpleExtensionUrn,
         text::simple_extensions::{CustomType, Registry, ScalarFunctionVariant},
@@ -53,19 +53,33 @@ struct Declaration {
 impl super::Context for PlanExtensions<'_> {}
 
 impl<'r> PlanExtensions<'r> {
-    /// Create empty plan extensions that resolve against `registry`.
-    pub(crate) fn new(registry: &'r Registry) -> Self {
-        Self {
+    /// Parse all extension URNs and declarations for a plan.
+    ///
+    /// URNs are registered before declarations are checked. Registry definitions
+    /// are resolved only when looked up.
+    pub(crate) fn parse(
+        registry: &'r Registry,
+        extension_urns: impl IntoIterator<Item = crate::proto::extensions::SimpleExtensionUrn>,
+        declarations: impl IntoIterator<Item = SimpleExtensionDeclaration>,
+    ) -> Result<Self, PlanError> {
+        let mut extensions = Self {
             registry,
             simple_extensions: HashMap::new(),
             functions: HashMap::new(),
             types: HashMap::new(),
+        };
+        for urn in extension_urns {
+            extensions.parse(urn)?;
         }
+        for declaration in declarations {
+            extensions.add_declaration(declaration)?;
+        }
+        Ok(extensions)
     }
 
     /// Register a [SimpleExtensionUrn] with these plan extensions, rejecting
     /// duplicate anchors.
-    pub fn add_simple_extension_urn(
+    fn add_simple_extension_urn(
         &mut self,
         simple_extension_urn: &SimpleExtensionUrn,
     ) -> Result<(), ContextError> {
@@ -88,7 +102,7 @@ impl<'r> PlanExtensions<'r> {
     /// Record a type or function declaration, rejecting a missing mapping type,
     /// an undefined simple extension, or a duplicate anchor within its kind.
     /// Type-variation declarations return an unsupported-feature error.
-    pub(crate) fn add_declaration(
+    fn add_declaration(
         &mut self,
         declaration: SimpleExtensionDeclaration,
     ) -> Result<(), DeclarationError> {
@@ -238,7 +252,7 @@ pub enum PlanExtensionsError {
 mod tests {
     use super::*;
     use crate::{
-        parse::{Context as _, text::simple_extensions::ExtensionFile},
+        parse::text::simple_extensions::ExtensionFile,
         proto::{self, extensions::simple_extension_declaration as declaration},
     };
     use std::str::FromStr;
@@ -264,14 +278,15 @@ scalar_functions:
     }
 
     fn with_urn(registry: &Registry) -> PlanExtensions<'_> {
-        let mut extensions = PlanExtensions::new(registry);
-        extensions
-            .parse(proto::extensions::SimpleExtensionUrn {
+        PlanExtensions::parse(
+            registry,
+            [proto::extensions::SimpleExtensionUrn {
                 extension_urn_anchor: 1,
                 urn: URN.to_string(),
-            })
-            .unwrap();
-        extensions
+            }],
+            [],
+        )
+        .unwrap()
     }
 
     fn declare(mapping_type: MappingType) -> proto::extensions::SimpleExtensionDeclaration {
@@ -385,14 +400,16 @@ scalar_functions:
     #[test]
     fn declarations_reference_one_stored_urn() {
         let registry = Registry::new([]).unwrap();
-        let mut extensions = PlanExtensions::new(&registry);
         let urn = format!("extension:example.com:{}", "x".repeat(4096));
-        extensions
-            .parse(proto::extensions::SimpleExtensionUrn {
+        let mut extensions = PlanExtensions::parse(
+            &registry,
+            [proto::extensions::SimpleExtensionUrn {
                 extension_urn_anchor: 1,
                 urn: urn.clone(),
-            })
-            .unwrap();
+            }],
+            [],
+        )
+        .unwrap();
 
         for anchor in 0..128 {
             extensions
