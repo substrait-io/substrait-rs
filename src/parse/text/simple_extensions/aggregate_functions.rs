@@ -164,6 +164,8 @@ impl AggregateFunctionVariant {
         let max_set = maxset
             .map(|maxset| {
                 let value = maxset.0;
+                // TODO: Adopt the integer-preserving raw maxset type once released:
+                // https://github.com/substrait-io/substrait/pull/1393
                 // `u64::MAX as f64` rounds up to 2^64, the first value out of range.
                 if value < 0.0 || value >= u64::MAX as f64 || value.fract() != 0.0 {
                     return Err(AggregateFunctionError::InvalidMaxSet { value });
