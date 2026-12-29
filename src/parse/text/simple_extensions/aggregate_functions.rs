@@ -28,7 +28,7 @@ pub enum AggregateFunctionError {
         name: String,
     },
     /// Invalid maximum set size
-    #[error("maxset must be a non-negative integer, got {value}")]
+    #[error("maxset must be an integer between 0 and 9007199254740991, got {value}")]
     InvalidMaxSet {
         /// The invalid value
         value: f64,
@@ -80,6 +80,7 @@ pub struct AggregateFunctionVariant {
     /// Maximum number of input values.
     ///
     /// `None` means unlimited, the Substrait default.
+    /// Explicit values are currently limited to 2^53 - 1 by the raw floating-point type.
     pub max_set: Option<u64>,
 }
 
@@ -188,10 +189,11 @@ impl AggregateFunctionVariant {
 }
 
 fn parse_max_set(value: f64) -> Result<u64, AggregateFunctionError> {
-    // TODO: Adopt the integer-preserving raw maxset type once released:
+    // TODO: Remove the safe-integer limit when adopting the integer-preserving raw type:
     // https://github.com/substrait-io/substrait/pull/1393
-    // `u64::MAX as f64` rounds up to 2^64, the first value out of range.
-    if value < 0.0 || value >= u64::MAX as f64 || value.fract() != 0.0 {
+    // Reject 2^53 too: a larger YAML integer can already have rounded to that boundary.
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    if !(0.0..=MAX_SAFE_INTEGER).contains(&value) || value.fract() != 0.0 {
         return Err(AggregateFunctionError::InvalidMaxSet { value });
     }
     Ok(value as u64)
@@ -292,6 +294,48 @@ mod tests {
                     Err(AggregateFunctionError::InvalidMaxSet { value: got }) if got == value
                 ),
                 "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_max_set_safe_integer_boundaries_parse_from_yaml() {
+        for value in [0_u64, 9_007_199_254_740_991] {
+            let yaml = format!(
+                "urn: extension:example.com:aggregates
+aggregate_functions:
+  - name: example
+    impls:
+      - return: i64
+        maxset: {value}
+"
+            );
+            let file = ExtensionFile::read_from_str(&yaml).unwrap();
+            let function = file.extension().get_aggregate_function("example:").unwrap();
+            assert_eq!(function.max_set, Some(value));
+        }
+    }
+
+    #[test]
+    fn test_max_set_outside_safe_integer_range_is_rejected_from_yaml() {
+        for value in ["9007199254740992", "9007199254740993"] {
+            let yaml = format!(
+                "urn: extension:example.com:aggregates
+aggregate_functions:
+  - name: example
+    impls:
+      - return: i64
+        maxset: {value}
+"
+            );
+            assert!(
+                matches!(
+                    ExtensionFile::read_from_str(&yaml),
+                    Err(SimpleExtensionsError::AggregateFunctionError(
+                        AggregateFunctionError::InvalidMaxSet { .. }
+                    ))
+                ),
+                "maxset: {value}"
             );
         }
     }
