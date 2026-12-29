@@ -93,6 +93,13 @@ impl AggregateFunctionVariant {
             return Err(AggregateFunctionError::NoImplementations { name: raw.name });
         }
 
+        // Validate every maxset before an unsupported return type can skip the function.
+        for impl_ in &raw.impls {
+            if let Some(maxset) = &impl_.maxset {
+                parse_max_set(maxset.0)?;
+            }
+        }
+
         raw.impls
             .into_iter()
             .map(|impl_| Self::from_raw_impl(&raw.name, raw.description.as_deref(), impl_, ctx))
@@ -161,18 +168,7 @@ impl AggregateFunctionVariant {
             ctx,
         )?;
 
-        let max_set = maxset
-            .map(|maxset| {
-                let value = maxset.0;
-                // TODO: Adopt the integer-preserving raw maxset type once released:
-                // https://github.com/substrait-io/substrait/pull/1393
-                // `u64::MAX as f64` rounds up to 2^64, the first value out of range.
-                if value < 0.0 || value >= u64::MAX as f64 || value.fract() != 0.0 {
-                    return Err(AggregateFunctionError::InvalidMaxSet { value });
-                }
-                Ok(value as u64)
-            })
-            .transpose()?;
+        let max_set = maxset.map(|maxset| parse_max_set(maxset.0)).transpose()?;
 
         Ok(AggregateFunctionVariant {
             name,
@@ -191,9 +187,20 @@ impl AggregateFunctionVariant {
     }
 }
 
+fn parse_max_set(value: f64) -> Result<u64, AggregateFunctionError> {
+    // TODO: Adopt the integer-preserving raw maxset type once released:
+    // https://github.com/substrait-io/substrait/pull/1393
+    // `u64::MAX as f64` rounds up to 2^64, the first value out of range.
+    if value < 0.0 || value >= u64::MAX as f64 || value.fract() != 0.0 {
+        return Err(AggregateFunctionError::InvalidMaxSet { value });
+    }
+    Ok(value as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parse::text::simple_extensions::{ExtensionFile, SimpleExtensionsError};
     use crate::text::simple_extensions::{Maxset, Ordered, ReturnValue, Type as RawType};
 
     fn raw_impl() -> RawImpl {
@@ -287,5 +294,46 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn test_invalid_max_set_is_rejected_in_both_overload_orders() {
+        let unsupported = "      - return: {field: i64}\n";
+        let invalid = "      - return: i64\n        maxset: -1\n";
+        for overloads in [
+            format!("{unsupported}{invalid}"),
+            format!("{invalid}{unsupported}"),
+        ] {
+            let yaml = format!(
+                "urn: extension:example.com:aggregates
+aggregate_functions:
+  - name: example
+    impls:
+{overloads}"
+            );
+            assert!(matches!(
+                ExtensionFile::read_from_str(&yaml),
+                Err(SimpleExtensionsError::AggregateFunctionError(
+                    AggregateFunctionError::InvalidMaxSet { value }
+                )) if value == -1.0
+            ));
+        }
+    }
+
+    #[test]
+    fn test_invalid_max_set_is_rejected_on_unsupported_overload() {
+        let yaml = r#"urn: extension:example.com:aggregates
+aggregate_functions:
+  - name: example
+    impls:
+      - return: {field: i64}
+        maxset: -1
+"#;
+        assert!(matches!(
+            ExtensionFile::read_from_str(yaml),
+            Err(SimpleExtensionsError::AggregateFunctionError(
+                AggregateFunctionError::InvalidMaxSet { value }
+            )) if value == -1.0
+        ));
     }
 }
