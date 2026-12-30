@@ -902,7 +902,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "substrait"
-version = "0.67.0"
+version = "0.68.0"
 dependencies = [
  "antlr4rust",
  "hex",
