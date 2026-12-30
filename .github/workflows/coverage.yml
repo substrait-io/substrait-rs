@@ -27,7 +27,7 @@ jobs:
         id: rust-toolchain
         with:
           components: llvm-tools-preview
-      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: cargo-llvm-cov
       - id: cargo-llvm-cov-version
@@ -46,7 +46,7 @@ jobs:
       - name: Collect coverage
         run: cargo llvm-cov --locked --all-features --all-targets --lcov --output-path lcov.info
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           files: lcov.info
           disable_search: true
