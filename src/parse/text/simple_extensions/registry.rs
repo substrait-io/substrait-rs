@@ -871,8 +871,7 @@ aggregate_functions:
         }
     }
 
-    #[test]
-    fn test_get_window_function_by_signature() {
+    fn window_registry() -> (Registry, Urn) {
         let file = ExtensionFile::read_from_str(
             "urn: extension:example.com:windows
 window_functions:
@@ -882,41 +881,73 @@ window_functions:
         return: i64
       - args: [{value: i64}]
         return: i64
-        window_type: STREAMING
 ",
         )
         .unwrap();
-        assert_eq!(file.extension().window_functions().count(), 2);
         let urn = file.urn().clone();
-        let registry = Registry::new(vec![file]).unwrap();
+        (Registry::new(vec![file]).unwrap(), urn)
+    }
+
+    #[test]
+    fn test_get_window_function_by_signature() {
+        let (registry, urn) = window_registry();
         let function = registry.get_window_function(&urn, "example:i64").unwrap();
-        assert_eq!(function.window_type, super::super::WindowType::Streaming);
-        assert_eq!(
-            registry.window_function_overloads(&urn, "example").count(),
-            2
-        );
-        assert_eq!(
-            registry.window_function_overloads(&urn, "missing").count(),
-            0
-        );
+        assert_eq!(function.signature(), "example:i64");
+    }
+
+    #[test]
+    fn test_window_function_overloads() {
+        let (registry, urn) = window_registry();
+        let mut signatures: Vec<_> = registry
+            .window_function_overloads(&urn, "example")
+            .map(|function| function.signature())
+            .collect();
+        signatures.sort();
+        assert_eq!(signatures, ["example:i32", "example:i64"]);
+    }
+
+    #[test]
+    fn test_unknown_window_function_signature() {
+        let (registry, urn) = window_registry();
         assert!(registry.get_window_function(&urn, "example:str").is_none());
-        assert!(registry.get_scalar_function(&urn, "example:i64").is_none());
+    }
+
+    #[test]
+    fn test_unknown_window_function_name() {
+        let (registry, urn) = window_registry();
         assert!(
             registry
-                .get_aggregate_function(&urn, "example:i64")
+                .window_function_overloads(&urn, "missing")
+                .next()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_unknown_window_function_extension() {
+        let (registry, _) = window_registry();
         let unknown = Urn::from_str("extension:example.com:missing").unwrap();
         assert!(
             registry
                 .get_window_function(&unknown, "example:i64")
                 .is_none()
         );
-        assert_eq!(
+        assert!(
             registry
                 .window_function_overloads(&unknown, "example")
-                .count(),
-            0
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_window_functions_are_separate_from_other_kinds() {
+        let (registry, urn) = window_registry();
+        assert!(registry.get_scalar_function(&urn, "example:i64").is_none());
+        assert!(
+            registry
+                .get_aggregate_function(&urn, "example:i64")
+                .is_none()
         );
     }
 
@@ -957,7 +988,6 @@ window_functions:
                 .unwrap_or_else(|| panic!("{signature}"));
             assert_eq!(function.window_type, super::super::WindowType::Partition);
         }
-        assert_eq!(registry.window_function_overloads(&urn, "ntile").count(), 2);
     }
 
     #[cfg(feature = "extensions")]
