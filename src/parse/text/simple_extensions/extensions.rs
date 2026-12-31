@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use super::{
-    ExtensionFile, SimpleExtensionsError,
+    ExtensionFile, FunctionVariant, SimpleExtensionsError,
     aggregate_functions::{AggregateFunctionError, AggregateFunctionVariant},
     scalar_functions::{ScalarFunctionError, ScalarFunctionVariant},
     types::CustomType,
@@ -30,12 +30,8 @@ use crate::{
 pub struct SimpleExtensions {
     /// Types defined in this extension file
     types: HashMap<String, CustomType>,
-    /// Scalar function implementations defined in this extension file, by signature
-    scalar_functions: HashMap<String, ScalarFunctionVariant>,
-    /// Aggregate function implementations defined in this extension file, by signature
-    ///
-    /// TODO: Add support for window functions (issue #446)
-    aggregate_functions: HashMap<String, AggregateFunctionVariant>,
+    /// Function implementations of all kinds, keyed by their unique signature.
+    functions: HashMap<String, FunctionVariant>,
 }
 
 impl SimpleExtensions {
@@ -67,15 +63,15 @@ impl SimpleExtensions {
         self.types
     }
 
-    /// Add a scalar function implementation. Its signature must be unique.
-    pub(super) fn add_scalar_function(
+    /// Add an implementation. Its signature must be unique across all function kinds.
+    pub(super) fn add_function(
         &mut self,
-        scalar_function: ScalarFunctionVariant,
+        function: FunctionVariant,
     ) -> Result<(), SimpleExtensionsError> {
         use std::collections::hash_map::Entry;
-        match self.scalar_functions.entry(scalar_function.signature()) {
+        match self.functions.entry(function.signature()) {
             Entry::Vacant(entry) => {
-                entry.insert(scalar_function);
+                entry.insert(function);
                 Ok(())
             }
             Entry::Occupied(entry) => Err(SimpleExtensionsError::DuplicateFunctionSignature {
@@ -84,70 +80,27 @@ impl SimpleExtensions {
         }
     }
 
-    /// Add an aggregate function implementation. Its signature must be unique.
-    pub(super) fn add_aggregate_function(
-        &mut self,
-        aggregate_function: AggregateFunctionVariant,
-    ) -> Result<(), SimpleExtensionsError> {
-        use std::collections::hash_map::Entry;
-        match self
-            .aggregate_functions
-            .entry(aggregate_function.signature())
-        {
-            Entry::Vacant(entry) => {
-                entry.insert(aggregate_function);
-                Ok(())
-            }
-            Entry::Occupied(entry) => Err(SimpleExtensionsError::DuplicateFunctionSignature {
-                signature: entry.key().clone(),
-            }),
-        }
-    }
-
-    /// Get a scalar function implementation by its function signature, such as
-    /// `add:i32_i32` or `now:` for an implementation without arguments.
+    /// Get a function implementation by signature, regardless of function kind.
     ///
-    /// See <https://substrait.io/extensions/#function-signature>.
-    pub fn get_scalar_function(&self, signature: &str) -> Option<&ScalarFunctionVariant> {
-        self.scalar_functions.get(signature)
+    /// A bare name may identify several overloads; use [`Self::function_overloads`]
+    /// to look them up by name instead.
+    pub fn get_function(&self, signature: &str) -> Option<&FunctionVariant> {
+        self.functions.get(signature)
     }
 
-    /// Get an iterator over the implementations of the scalar function with the given name.
-    pub fn scalar_function_overloads<'a>(
+    /// Get all implementations with the given function name, across all function kinds.
+    pub fn function_overloads<'a>(
         &'a self,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a ScalarFunctionVariant> {
-        self.scalar_functions
+    ) -> impl Iterator<Item = &'a FunctionVariant> {
+        self.functions
             .values()
-            .filter(move |scalar_function| scalar_function.name == name)
+            .filter(move |function| function.name() == name)
     }
 
-    /// Get an iterator over all scalar function implementations
-    pub fn scalar_functions(&self) -> impl Iterator<Item = &ScalarFunctionVariant> {
-        self.scalar_functions.values()
-    }
-
-    /// Get an aggregate function implementation by its function signature, such as
-    /// `avg:fp64`.
-    ///
-    /// See <https://substrait.io/extensions/#function-signature>.
-    pub fn get_aggregate_function(&self, signature: &str) -> Option<&AggregateFunctionVariant> {
-        self.aggregate_functions.get(signature)
-    }
-
-    /// Get an iterator over the implementations of the aggregate function with the given name.
-    pub fn aggregate_function_overloads<'a>(
-        &'a self,
-        name: &'a str,
-    ) -> impl Iterator<Item = &'a AggregateFunctionVariant> {
-        self.aggregate_functions
-            .values()
-            .filter(move |aggregate_function| aggregate_function.name == name)
-    }
-
-    /// Get an iterator over all aggregate function implementations
-    pub fn aggregate_functions(&self) -> impl Iterator<Item = &AggregateFunctionVariant> {
-        self.aggregate_functions.values()
+    /// Get all function implementations, across all function kinds.
+    pub fn functions(&self) -> impl Iterator<Item = &FunctionVariant> {
+        self.functions.values()
     }
 }
 
@@ -206,7 +159,7 @@ impl Parse<TypeContext> for RawExtensions {
             match ScalarFunctionVariant::from_raw(scalar_fn, ctx) {
                 Ok(implementations) => {
                     for implementation in implementations {
-                        extension.add_scalar_function(implementation)?;
+                        extension.add_function(FunctionVariant::Scalar(implementation))?;
                     }
                 }
                 Err(ScalarFunctionError::NotYetImplemented(_)) => {
@@ -222,7 +175,7 @@ impl Parse<TypeContext> for RawExtensions {
             match AggregateFunctionVariant::from_raw(aggregate_fn, ctx) {
                 Ok(implementations) => {
                     for implementation in implementations {
-                        extension.add_aggregate_function(implementation)?;
+                        extension.add_function(FunctionVariant::Aggregate(implementation))?;
                     }
                 }
                 Err(AggregateFunctionError::FunctionError(

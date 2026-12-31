@@ -12,7 +12,6 @@ use crate::text::simple_extensions::{
 
 use super::argument::{ArgumentsItem, ArgumentsItemError};
 use super::extensions::TypeContext;
-use super::function_signature;
 use super::return_type::ReturnType;
 use super::type_parser::TypeParseError;
 use super::types::ExtensionTypeError;
@@ -58,7 +57,7 @@ pub enum ScalarFunctionError {
     NotYetImplemented(String),
 }
 
-/// A scalar function implementation (overload), identified by its [signature](Self::signature).
+/// A scalar function implementation (overload), identified by [`super::FunctionVariant::signature`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScalarFunctionVariant {
     /// Function name
@@ -109,13 +108,6 @@ impl ScalarFunctionVariant {
             .into_iter()
             .map(|impl_| Self::from_raw_impl(&raw.name, raw.description.as_deref(), impl_, ctx))
             .collect()
-    }
-
-    /// This implementation's function signature, such as `add:i32_i32`.
-    ///
-    /// See <https://substrait.io/extensions/#function-signature>.
-    pub fn signature(&self) -> String {
-        function_signature(&self.name, &self.args)
     }
 
     /// Parse one implementation from raw YAML with the provided type context.
@@ -449,7 +441,6 @@ mod tests {
 
         assert_eq!(result.name, "add");
         assert_eq!(result.description, Some("Addition function".to_string()));
-        assert_eq!(result.signature(), "add:");
 
         use super::super::types::{Type, TypeKind};
         assert_eq!(result.return_type, Type::new(TypeKind::I32, false).into());
