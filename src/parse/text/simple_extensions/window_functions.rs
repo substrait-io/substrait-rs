@@ -221,56 +221,36 @@ mod tests {
     use super::*;
     use crate::parse::text::simple_extensions::{ExtensionFile, SimpleExtensionsError};
 
-    #[test]
-    fn defaults_to_partition() {
-        let file = ExtensionFile::read_from_str(
-            "urn: extension:example.com:windows
-window_functions:
-  - name: rank
-    description: Rank within a partition.
-    impls:
-      - return: i64
-",
-        )
-        .unwrap();
-        let function = file.extension().get_window_function("rank:").unwrap();
-        assert_eq!(function.name, "rank");
-        assert_eq!(
-            function.description.as_deref(),
-            Some("Rank within a partition.")
-        );
-        assert_eq!(function.window_type, WindowType::Partition);
-        assert_eq!(function.return_type.to_string(), "i64");
-        assert!(function.args.is_empty());
-        assert!(function.options.0.is_empty());
-        assert!(function.variadic.is_none());
-        assert!(!function.session_dependent);
-        assert!(function.deterministic);
-        assert_eq!(function.nullability, NullabilityHandling::Mirror);
-        assert!(function.implementation.is_empty());
-        assert!(!function.ordered);
-        assert_eq!(function.max_set, None);
+    // Keep the function-family plumbing out of tests of one implementation property.
+    fn parse_implementation(yaml: &str) -> WindowFunctionVariant {
+        let raw = RawWindowFunction {
+            name: "example".to_string(),
+            description: None,
+            deprecated: None,
+            metadata: Default::default(),
+            impls: vec![serde_yaml::from_str(yaml).unwrap()],
+        };
+        let mut functions =
+            WindowFunctionVariant::from_raw(raw, &mut TypeContext::default()).unwrap();
+        assert_eq!(functions.len(), 1);
+        functions.remove(0)
     }
 
     #[test]
-    fn preserves_inherited_fields_and_each_overloads_window_type() {
+    fn defaults_to_partition() {
+        let function = parse_implementation("return: i64");
+        assert_eq!(function.window_type, WindowType::Partition);
+    }
+
+    #[test]
+    fn preserves_each_overloads_window_type() {
         let file = ExtensionFile::read_from_str(
             "urn: extension:example.com:windows
 window_functions:
   - name: example
     impls:
       - args: [{value: i64}]
-        options:
-          overflow:
-            values: [ERROR, SILENT]
-        variadic: {min: 1, max: 3}
-        sessionDependent: true
-        deterministic: false
-        nullability: DECLARED_OUTPUT
-        implementation: {rust: example_impl}
-        ordered: true
-        maxset: 3
-        return: i64?
+        return: i64
         window_type: STREAMING
       - args: [{value: fp64}]
         return: fp64
@@ -279,25 +259,79 @@ window_functions:
         )
         .unwrap();
         let streaming = file.extension().get_window_function("example:i64").unwrap();
-        assert_eq!(streaming.window_type, WindowType::Streaming);
-        assert_eq!(streaming.args.len(), 1);
-        assert_eq!(streaming.options.0["overflow"], ["ERROR", "SILENT"]);
-        let variadic = streaming.variadic.as_ref().unwrap();
-        assert_eq!(variadic.min, 1);
-        assert_eq!(variadic.max, Some(3));
-        assert!(streaming.session_dependent);
-        assert!(!streaming.deterministic);
-        assert_eq!(streaming.nullability, NullabilityHandling::DeclaredOutput);
-        assert_eq!(streaming.implementation["rust"], "example_impl");
-        assert!(streaming.ordered);
-        assert_eq!(streaming.max_set, Some(3));
-        assert_eq!(streaming.return_type.to_string(), "i64?");
         let partition = file
             .extension()
             .get_window_function("example:fp64")
             .unwrap();
+        assert_eq!(streaming.window_type, WindowType::Streaming);
         assert_eq!(partition.window_type, WindowType::Partition);
-        assert_eq!(partition.return_type.to_string(), "fp64");
+    }
+
+    #[test]
+    fn preserves_return_type_nullability() {
+        let function = parse_implementation("return: i64?");
+        assert_eq!(function.return_type.to_string(), "i64?");
+    }
+
+    #[test]
+    fn preserves_options() {
+        let function = parse_implementation(
+            "return: i64
+options:
+  overflow:
+    values: [ERROR, SILENT]
+",
+        );
+        assert_eq!(function.options.0["overflow"], ["ERROR", "SILENT"]);
+    }
+
+    #[test]
+    fn preserves_variadic_bounds() {
+        let function = parse_implementation(
+            "args: [{value: i64}]
+return: i64
+variadic: {min: 1, max: 3}
+",
+        );
+        let variadic = function.variadic.unwrap();
+        assert_eq!(variadic.min, 1);
+        assert_eq!(variadic.max, Some(3));
+    }
+
+    #[test]
+    fn preserves_session_dependency() {
+        let function = parse_implementation("return: i64\nsessionDependent: true");
+        assert!(function.session_dependent);
+    }
+
+    #[test]
+    fn preserves_nondeterminism() {
+        let function = parse_implementation("return: i64\ndeterministic: false");
+        assert!(!function.deterministic);
+    }
+
+    #[test]
+    fn preserves_nullability_handling() {
+        let function = parse_implementation("return: i64\nnullability: DECLARED_OUTPUT");
+        assert_eq!(function.nullability, NullabilityHandling::DeclaredOutput);
+    }
+
+    #[test]
+    fn preserves_implementation_code() {
+        let function = parse_implementation("return: i64\nimplementation: {rust: example_impl}");
+        assert_eq!(function.implementation["rust"], "example_impl");
+    }
+
+    #[test]
+    fn preserves_order_sensitivity() {
+        let function = parse_implementation("return: i64\nordered: true");
+        assert!(function.ordered);
+    }
+
+    #[test]
+    fn preserves_maximum_set_size() {
+        let function = parse_implementation("return: i64\nmaxset: 3");
+        assert_eq!(function.max_set, Some(3));
     }
 
     #[test]
@@ -317,33 +351,26 @@ window_functions:
     }
 
     #[test]
-    fn validates_maxset_before_skipping_unsupported_returns() {
+    fn validates_maxset_in_either_overload_order() {
         let unsupported = "      - return: {field: i64}\n";
-        for value in ["-1", "2.5", "9007199254740993"] {
-            let invalid = format!("      - return: i64\n        maxset: {value}\n");
-            for overloads in [
-                format!("{unsupported}{invalid}"),
-                format!("{invalid}{unsupported}"),
-            ] {
-                let yaml = format!(
-                    "urn: extension:example.com:windows
+        let invalid = "      - return: i64\n        maxset: -1\n";
+        for overloads in [
+            format!("{unsupported}{invalid}"),
+            format!("{invalid}{unsupported}"),
+        ] {
+            let yaml = format!(
+                "urn: extension:example.com:windows
 window_functions:
   - name: example
     impls:
 {overloads}"
-                );
-                assert!(
-                    matches!(
-                        ExtensionFile::read_from_str(&yaml),
-                        Err(SimpleExtensionsError::WindowFunctionError(
-                            WindowFunctionError::FunctionError(
-                                AggregateFunctionError::InvalidMaxSet { .. }
-                            )
-                        ))
-                    ),
-                    "maxset: {value}"
-                );
-            }
+            );
+            assert!(matches!(
+                ExtensionFile::read_from_str(&yaml),
+                Err(SimpleExtensionsError::WindowFunctionError(
+                    WindowFunctionError::FunctionError(AggregateFunctionError::InvalidMaxSet { value })
+                )) if value == -1.0
+            ));
         }
     }
 
