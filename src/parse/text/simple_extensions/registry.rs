@@ -6,7 +6,7 @@
 //! - **Global Registry**: Immutable, reusable across plans, URI+name based lookup
 //! - **Local Registry**: Per-plan, anchor-based, references Global Registry (TODO)
 //!
-//! Currently only type definitions are supported. Function parsing will be added in a future update.
+//! Type definitions and scalar, aggregate, and window function implementations are supported.
 //!
 //! This module is only available when the `parse` feature is enabled.
 
@@ -18,7 +18,8 @@ use crate::urn::Urn;
 /// Extension Registry that manages Substrait extensions
 ///
 /// This registry is immutable and reusable across multiple plans.
-/// It provides URN + name based lookup for extension types. Function parsing will be added in a future update.
+/// It provides URN + name based lookup for extension types and URN + signature based
+/// lookup for scalar, aggregate, and window function implementations.
 #[derive(Debug)]
 pub struct Registry {
     /// Pre-validated extension files
@@ -117,6 +118,26 @@ impl Registry {
         self.get_extension(urn)
             .into_iter()
             .flat_map(move |extension| extension.aggregate_function_overloads(name))
+    }
+
+    /// Get a window function implementation by URN and signature, such as `ntile:i64`.
+    pub fn get_window_function(
+        &self,
+        urn: &Urn,
+        signature: &str,
+    ) -> Option<&super::WindowFunctionVariant> {
+        self.get_extension(urn)?.get_window_function(signature)
+    }
+
+    /// Get an iterator over the implementations of a window function by URN and name.
+    pub fn window_function_overloads<'a>(
+        &'a self,
+        urn: &Urn,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a super::WindowFunctionVariant> {
+        self.get_extension(urn)
+            .into_iter()
+            .flat_map(move |extension| extension.window_function_overloads(name))
     }
 }
 
@@ -844,6 +865,143 @@ aggregate_functions:
                 .sum();
             assert_eq!(
                 file.extension().aggregate_functions().count(),
+                expected,
+                "{urn}"
+            );
+        }
+    }
+
+    fn window_registry() -> (Registry, Urn) {
+        let file = ExtensionFile::read_from_str(
+            "urn: extension:example.com:windows
+window_functions:
+  - name: example
+    impls:
+      - args: [{value: i32}]
+        return: i64
+      - args: [{value: i64}]
+        return: i64
+",
+        )
+        .unwrap();
+        let urn = file.urn().clone();
+        (Registry::new(vec![file]).unwrap(), urn)
+    }
+
+    #[test]
+    fn test_get_window_function_by_signature() {
+        let (registry, urn) = window_registry();
+        let function = registry.get_window_function(&urn, "example:i64").unwrap();
+        assert_eq!(function.signature(), "example:i64");
+    }
+
+    #[test]
+    fn test_window_function_overloads() {
+        let (registry, urn) = window_registry();
+        let mut signatures: Vec<_> = registry
+            .window_function_overloads(&urn, "example")
+            .map(|function| function.signature())
+            .collect();
+        signatures.sort();
+        assert_eq!(signatures, ["example:i32", "example:i64"]);
+    }
+
+    #[test]
+    fn test_unknown_window_function_signature() {
+        let (registry, urn) = window_registry();
+        assert!(registry.get_window_function(&urn, "example:str").is_none());
+    }
+
+    #[test]
+    fn test_unknown_window_function_name() {
+        let (registry, urn) = window_registry();
+        assert!(
+            registry
+                .window_function_overloads(&urn, "missing")
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_unknown_window_function_extension() {
+        let (registry, _) = window_registry();
+        let unknown = Urn::from_str("extension:example.com:missing").unwrap();
+        assert!(
+            registry
+                .get_window_function(&unknown, "example:i64")
+                .is_none()
+        );
+        assert!(
+            registry
+                .window_function_overloads(&unknown, "example")
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_window_functions_are_separate_from_other_kinds() {
+        let (registry, urn) = window_registry();
+        assert!(registry.get_scalar_function(&urn, "example:i64").is_none());
+        assert!(
+            registry
+                .get_aggregate_function(&urn, "example:i64")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_duplicate_window_signatures_are_rejected() {
+        let yaml = "urn: extension:example.com:windows
+window_functions:
+  - name: example
+    impls:
+      - args: [{value: i32}]
+        return: i64
+        window_type: STREAMING
+      - args: [{value: i32?}]
+        return: i64
+        window_type: PARTITION
+";
+        assert!(matches!(
+            ExtensionFile::read_from_str(yaml),
+            Err(SimpleExtensionsError::DuplicateFunctionSignature { signature })
+                if signature == "example:i32"
+        ));
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn test_core_window_function_signatures() {
+        let registry = Registry::from_core_extensions();
+        let urn = Urn::from_str("extension:io.substrait:functions_arithmetic").unwrap();
+        for signature in [
+            "row_number:",
+            "rank:",
+            "ntile:i32",
+            "ntile:i64",
+            "first_value:any",
+        ] {
+            let function = registry
+                .get_window_function(&urn, signature)
+                .unwrap_or_else(|| panic!("{signature}"));
+            assert_eq!(function.window_type, super::super::WindowType::Partition);
+        }
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn test_core_window_declarations_parse_without_skipping() {
+        for (urn, raw) in crate::extensions::EXTENSIONS.iter() {
+            let file = ExtensionFile::create(raw.clone()).unwrap();
+            let expected: usize = raw
+                .window_functions
+                .iter()
+                .map(|function| function.impls.len())
+                .sum();
+            assert_eq!(
+                file.extension().window_functions().count(),
                 expected,
                 "{urn}"
             );

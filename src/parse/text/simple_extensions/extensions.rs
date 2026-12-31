@@ -2,8 +2,7 @@
 
 //! Validated simple extensions: [`SimpleExtensions`].
 //!
-//! Type definitions and scalar and aggregate function definitions are supported.
-//! Window functions (see #446) are not yet supported.
+//! Type definitions and scalar, aggregate, and window function definitions are supported.
 
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
@@ -14,6 +13,7 @@ use super::{
     aggregate_functions::{AggregateFunctionError, AggregateFunctionVariant},
     scalar_functions::{ScalarFunctionError, ScalarFunctionVariant},
     types::CustomType,
+    window_functions::{WindowFunctionError, WindowFunctionVariant},
 };
 use crate::{
     parse::{Context, Parse},
@@ -33,9 +33,9 @@ pub struct SimpleExtensions {
     /// Scalar function implementations defined in this extension file, by signature
     scalar_functions: HashMap<String, ScalarFunctionVariant>,
     /// Aggregate function implementations defined in this extension file, by signature
-    ///
-    /// TODO: Add support for window functions (issue #446)
     aggregate_functions: HashMap<String, AggregateFunctionVariant>,
+    /// Window function implementations defined in this extension file, by signature
+    window_functions: HashMap<String, WindowFunctionVariant>,
 }
 
 impl SimpleExtensions {
@@ -149,6 +149,45 @@ impl SimpleExtensions {
     pub fn aggregate_functions(&self) -> impl Iterator<Item = &AggregateFunctionVariant> {
         self.aggregate_functions.values()
     }
+
+    /// Add a window function implementation. Its signature must be unique.
+    pub(super) fn add_window_function(
+        &mut self,
+        window_function: WindowFunctionVariant,
+    ) -> Result<(), SimpleExtensionsError> {
+        use std::collections::hash_map::Entry;
+        match self.window_functions.entry(window_function.signature()) {
+            Entry::Vacant(entry) => {
+                entry.insert(window_function);
+                Ok(())
+            }
+            Entry::Occupied(entry) => Err(SimpleExtensionsError::DuplicateFunctionSignature {
+                signature: entry.key().clone(),
+            }),
+        }
+    }
+
+    /// Get a window function implementation by signature, such as `ntile:i64` or `rank:`.
+    ///
+    /// See <https://substrait.io/extensions/#function-signature>.
+    pub fn get_window_function(&self, signature: &str) -> Option<&WindowFunctionVariant> {
+        self.window_functions.get(signature)
+    }
+
+    /// Get an iterator over the implementations of the window function with the given name.
+    pub fn window_function_overloads<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a WindowFunctionVariant> {
+        self.window_functions
+            .values()
+            .filter(move |function| function.name == name)
+    }
+
+    /// Get an iterator over all window function implementations.
+    pub fn window_functions(&self) -> impl Iterator<Item = &WindowFunctionVariant> {
+        self.window_functions.values()
+    }
 }
 
 /// resolved or unresolved.
@@ -192,6 +231,7 @@ impl Parse<TypeContext> for RawExtensions {
             types,
             scalar_functions,
             aggregate_functions,
+            window_functions,
             ..
         } = self;
         let urn = Urn::from_str(&urn)?;
@@ -228,6 +268,20 @@ impl Parse<TypeContext> for RawExtensions {
                 Err(AggregateFunctionError::FunctionError(
                     ScalarFunctionError::NotYetImplemented(_),
                 )) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        for window_fn in window_functions {
+            match WindowFunctionVariant::from_raw(window_fn, ctx) {
+                Ok(implementations) => {
+                    for implementation in implementations {
+                        extension.add_window_function(implementation)?;
+                    }
+                }
+                Err(WindowFunctionError::FunctionError(AggregateFunctionError::FunctionError(
+                    ScalarFunctionError::NotYetImplemented(_),
+                ))) => continue,
                 Err(e) => return Err(e.into()),
             }
         }
