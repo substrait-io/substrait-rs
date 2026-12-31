@@ -143,8 +143,25 @@ mod tests {
 
         assert_eq!(plan.version().version(), &version::semver());
         assert_eq!(plan.relations().len(), 1);
-        let add = plan.extensions().scalar_function(7).unwrap();
+        let add = plan.extensions().function(7).unwrap();
         assert_eq!(add.signature(), "add:i32_i32");
+    }
+
+    #[cfg(feature = "extensions")]
+    #[test]
+    fn resolves_core_aggregate_functions() {
+        let registry = Registry::from_core_extensions();
+        let declaration =
+            declaration::MappingType::ExtensionFunction(declaration::ExtensionFunction {
+                extension_urn_reference: 1,
+                function_anchor: 7,
+                name: "avg:fp64".to_string(),
+            });
+        let plan = registry.parse_plan(plan(vec![declaration])).unwrap();
+        assert!(matches!(
+            plan.extensions().function(7),
+            Ok(crate::parse::text::simple_extensions::FunctionVariant::Aggregate(_))
+        ));
     }
 
     #[test]

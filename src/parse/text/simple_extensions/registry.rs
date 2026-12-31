@@ -3,22 +3,26 @@
 //! Substrait Extension Registry
 //!
 //! This module provides registries for Substrait extensions:
-//! - **Global Registry**: Immutable, reusable across plans, URI+name based lookup
-//! - **Local Registry**: Per-plan, anchor-based, references Global Registry (TODO)
+//! - **Global Registry**: Immutable, reusable across plans, URN + signature function lookup.
+//! - **Plan Extensions**: Per-plan anchors resolved through the global registry
+//!   by [`crate::parse::proto::PlanExtensions`].
 //!
-//! Currently only type definitions are supported. Function parsing will be added in a future update.
+//! Type definitions and scalar and aggregate function implementations are supported.
 //!
 //! This module is only available when the `parse` feature is enabled.
 
 use std::collections::{HashMap, hash_map::Entry};
 
-use super::{ExtensionFile, SimpleExtensions, SimpleExtensionsError, types::CustomType};
+use super::{
+    ExtensionFile, FunctionVariant, SimpleExtensions, SimpleExtensionsError, types::CustomType,
+};
 use crate::urn::Urn;
 
 /// Extension Registry that manages Substrait extensions
 ///
 /// This registry is immutable and reusable across multiple plans.
-/// It provides URN + name based lookup for extension types. Function parsing will be added in a future update.
+/// It provides URN + name based lookup for extension types and URN + signature based
+/// lookup for scalar and aggregate function implementations.
 #[derive(Debug)]
 pub struct Registry {
     /// Pre-validated extension files
@@ -77,52 +81,28 @@ impl Registry {
         self.get_extension(urn)?.get_type(name)
     }
 
-    /// Get a scalar function implementation by URN and function signature,
-    /// such as `add:i32_i32`.
-    pub fn get_scalar_function(
-        &self,
-        urn: &Urn,
-        signature: &str,
-    ) -> Option<&super::ScalarFunctionVariant> {
-        self.get_extension(urn)?.get_scalar_function(signature)
+    /// Get a function implementation by URN and signature, regardless of function kind.
+    ///
+    /// For example, `add:i32_i32` or `avg:fp64`.
+    pub fn get_function(&self, urn: &Urn, signature: &str) -> Option<&FunctionVariant> {
+        self.get_extension(urn)?.get_function(signature)
     }
 
-    /// Get an iterator over the implementations of a scalar function by URN and name.
-    pub fn scalar_function_overloads<'a>(
+    /// Get all implementations of a function by URN and name, across all function kinds.
+    pub fn function_overloads<'a>(
         &'a self,
         urn: &Urn,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a super::ScalarFunctionVariant> {
+    ) -> impl Iterator<Item = &'a FunctionVariant> {
         self.get_extension(urn)
             .into_iter()
-            .flat_map(move |extension| extension.scalar_function_overloads(name))
-    }
-
-    /// Get an aggregate function implementation by URN and function signature,
-    /// such as `avg:fp64`.
-    pub fn get_aggregate_function(
-        &self,
-        urn: &Urn,
-        signature: &str,
-    ) -> Option<&super::AggregateFunctionVariant> {
-        self.get_extension(urn)?.get_aggregate_function(signature)
-    }
-
-    /// Get an iterator over the implementations of an aggregate function by URN and name.
-    pub fn aggregate_function_overloads<'a>(
-        &'a self,
-        urn: &Urn,
-        name: &'a str,
-    ) -> impl Iterator<Item = &'a super::AggregateFunctionVariant> {
-        self.get_extension(urn)
-            .into_iter()
-            .flat_map(move |extension| extension.aggregate_function_overloads(name))
+            .flat_map(move |extension| extension.function_overloads(name))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ExtensionFile, Registry};
+    use super::{ExtensionFile, FunctionVariant, Registry};
     use crate::parse::text::simple_extensions::{
         SimpleExtensionsError, argument::ArgumentsItemError, scalar_functions::ScalarFunctionError,
         types::ExtensionTypeError,
@@ -387,7 +367,8 @@ mod tests {
         for name in ["coalesce", "nullif"] {
             assert!(
                 registry
-                    .scalar_function_overloads(&urn, name)
+                    .function_overloads(&urn, name)
+                    .filter_map(FunctionVariant::as_scalar)
                     .next()
                     .is_some(),
                 "{name} should not be skipped because of its variable return type"
@@ -414,7 +395,8 @@ scalar_functions:
             let urn = file.urn().clone();
             let registry = Registry::new(vec![file]).unwrap();
             let function = registry
-                .scalar_function_overloads(&urn, "identity")
+                .function_overloads(&urn, "identity")
+                .filter_map(FunctionVariant::as_scalar)
                 .next()
                 .unwrap();
             assert_eq!(
@@ -445,7 +427,8 @@ scalar_functions:
         for name in ["lower", "upper"] {
             assert!(
                 registry
-                    .scalar_function_overloads(&urn, name)
+                    .function_overloads(&urn, name)
+                    .filter_map(FunctionVariant::as_scalar)
                     .next()
                     .is_some(),
                 "{name} should not be skipped because of its named numeric parameters"
@@ -469,7 +452,8 @@ scalar_functions:
         let urn = file.urn().clone();
         let registry = Registry::new(vec![file]).unwrap();
         let function = registry
-            .scalar_function_overloads(&urn, "upper")
+            .function_overloads(&urn, "upper")
+            .filter_map(FunctionVariant::as_scalar)
             .next()
             .unwrap();
         assert_eq!(
@@ -504,7 +488,8 @@ scalar_functions:
             let urn = file.urn().clone();
             let registry = Registry::new(vec![file]).unwrap();
             let function = registry
-                .scalar_function_overloads(&urn, "decimal_identity")
+                .function_overloads(&urn, "decimal_identity")
+                .filter_map(FunctionVariant::as_scalar)
                 .next()
                 .unwrap();
             assert_eq!(
@@ -530,7 +515,7 @@ scalar_functions:
         let registry = Registry::from_core_extensions();
         let urn = Urn::from_str("extension:io.substrait:functions_string").unwrap();
         let function = registry
-            .get_scalar_function(&urn, "regexp_match_substring_all:vchar_vchar_i64_i64")
+            .get_function(&urn, "regexp_match_substring_all:vchar_vchar_i64_i64").and_then(FunctionVariant::as_scalar)
             .expect("regexp_match_substring_all should not be skipped because it returns List<varchar<L1>>");
         assert_eq!(
             function.return_type,
@@ -564,7 +549,8 @@ scalar_functions:
         let urn = file.urn().clone();
         let registry = Registry::new(vec![file]).unwrap();
         let function = registry
-            .scalar_function_overloads(&urn, "transform_values")
+            .function_overloads(&urn, "transform_values")
+            .filter_map(FunctionVariant::as_scalar)
             .next()
             .unwrap();
         assert_eq!(
@@ -597,7 +583,8 @@ scalar_functions:
         let urn = file.urn().clone();
         let registry = Registry::new(vec![file]).unwrap();
         let function = registry
-            .scalar_function_overloads(&urn, "wrap_field")
+            .function_overloads(&urn, "wrap_field")
+            .filter_map(FunctionVariant::as_scalar)
             .next()
             .unwrap();
         assert_eq!(
@@ -632,7 +619,7 @@ scalar_functions:
     }
 
     #[test]
-    fn test_get_scalar_function_by_signature() {
+    fn test_scalar_signatures_include_argument_kinds() {
         let yaml = r#"urn: extension:example.com:signatures
 scalar_functions:
   - name: example
@@ -655,7 +642,8 @@ scalar_functions:
         let registry = Registry::new(vec![file]).unwrap();
         let return_type = |signature| {
             registry
-                .get_scalar_function(&urn, signature)
+                .get_function(&urn, signature)
+                .and_then(FunctionVariant::as_scalar)
                 .map(|function| function.return_type.to_string())
         };
 
@@ -669,7 +657,10 @@ scalar_functions:
         assert_eq!(return_type("example:vchar_vchar"), None);
         assert_eq!(return_type("missing:vchar"), None);
         assert_eq!(
-            registry.scalar_function_overloads(&urn, "example").count(),
+            registry
+                .function_overloads(&urn, "example")
+                .filter_map(FunctionVariant::as_scalar)
+                .count(),
             3
         );
     }
@@ -721,63 +712,13 @@ scalar_functions:
         ] {
             let urn = Urn::from_str(&format!("extension:io.substrait:{urn}")).unwrap();
             assert!(
-                registry.get_scalar_function(&urn, signature).is_some(),
+                registry
+                    .get_function(&urn, signature)
+                    .and_then(FunctionVariant::as_scalar)
+                    .is_some(),
                 "{signature}"
             );
         }
-    }
-
-    #[test]
-    fn test_get_aggregate_function_by_signature() {
-        let yaml = r#"urn: extension:example.com:aggregates
-scalar_functions:
-  - name: example
-    impls:
-      - args:
-          - value: i32
-        return: i32
-aggregate_functions:
-  - name: example
-    impls:
-      - args:
-          - value: i64
-        decomposable: MANY
-        intermediate: struct<i64, i64>
-        return: fp64
-      - args:
-          - value: string
-        ordered: true
-        maxset: 1
-        return: string
-"#;
-        let file = ExtensionFile::read_from_str(yaml).unwrap();
-        let urn = file.urn().clone();
-        let registry = Registry::new(vec![file]).unwrap();
-
-        let decomposable = registry
-            .get_aggregate_function(&urn, "example:i64")
-            .unwrap();
-        assert_eq!(decomposable.return_type.to_string(), "fp64");
-        assert!(!decomposable.ordered);
-
-        let ordered = registry
-            .get_aggregate_function(&urn, "example:str")
-            .unwrap();
-        assert!(ordered.ordered);
-        assert_eq!(ordered.max_set, Some(1));
-
-        assert!(
-            registry
-                .get_aggregate_function(&urn, "example:i32")
-                .is_none()
-        );
-        assert!(registry.get_scalar_function(&urn, "example:i64").is_none());
-        assert_eq!(
-            registry
-                .aggregate_function_overloads(&urn, "example")
-                .count(),
-            2
-        );
     }
 
     #[test]
@@ -815,7 +756,8 @@ aggregate_functions:
         ] {
             assert!(
                 registry
-                    .get_aggregate_function(&urn(name), signature)
+                    .get_function(&urn(name), signature)
+                    .and_then(FunctionVariant::as_aggregate)
                     .is_some(),
                 "{signature}"
             );
@@ -826,7 +768,8 @@ aggregate_functions:
             ("functions_string", "string_agg:str_str"),
         ] {
             let function = registry
-                .get_aggregate_function(&urn(name), signature)
+                .get_function(&urn(name), signature)
+                .and_then(FunctionVariant::as_aggregate)
                 .unwrap_or_else(|| panic!("{signature}"));
             assert!(function.ordered, "{signature}");
         }
@@ -843,7 +786,10 @@ aggregate_functions:
                 .map(|function| function.impls.len())
                 .sum();
             assert_eq!(
-                file.extension().aggregate_functions().count(),
+                file.extension()
+                    .functions()
+                    .filter_map(FunctionVariant::as_aggregate)
+                    .count(),
                 expected,
                 "{urn}"
             );
@@ -941,7 +887,8 @@ scalar_functions:
             let file = ExtensionFile::create(raw).unwrap();
             assert!(
                 file.extension()
-                    .scalar_function_overloads("unsupported")
+                    .function_overloads("unsupported")
+                    .filter_map(FunctionVariant::as_scalar)
                     .next()
                     .is_none()
             );
@@ -960,7 +907,8 @@ scalar_functions:
         let file = ExtensionFile::create(raw).unwrap();
         let function = file
             .extension()
-            .scalar_function_overloads("append")
+            .function_overloads("append")
+            .filter_map(FunctionVariant::as_scalar)
             .next()
             .unwrap();
         assert_eq!(function.return_type.to_string(), source);
@@ -982,7 +930,8 @@ scalar_functions:
             let file = ExtensionFile::create(raw).unwrap();
             let function = file
                 .extension()
-                .scalar_function_overloads("arithmetic")
+                .function_overloads("arithmetic")
+                .filter_map(FunctionVariant::as_scalar)
                 .next()
                 .unwrap();
             assert_eq!(function.return_type.to_string(), return_type);
@@ -1003,7 +952,8 @@ scalar_functions:
         let file = ExtensionFile::create(raw).unwrap();
         let function = file
             .extension()
-            .scalar_function_overloads("argument_reference")
+            .function_overloads("argument_reference")
+            .filter_map(FunctionVariant::as_scalar)
             .next()
             .unwrap();
         assert_eq!(
@@ -1091,7 +1041,8 @@ scalar_functions:
         let file = ExtensionFile::read_from_str(yaml).unwrap();
         let function = file
             .extension()
-            .scalar_function_overloads("append_space")
+            .function_overloads("append_space")
+            .filter_map(FunctionVariant::as_scalar)
             .next()
             .unwrap();
         let expected = Type::new(
@@ -1140,14 +1091,16 @@ scalar_functions:
             let file = ExtensionFile::create(raw).unwrap();
             assert!(
                 file.extension()
-                    .scalar_function_overloads("unsupported")
+                    .function_overloads("unsupported")
+                    .filter_map(FunctionVariant::as_scalar)
                     .next()
                     .is_none(),
                 "{return_type}"
             );
             assert!(
                 file.extension()
-                    .scalar_function_overloads("supported")
+                    .function_overloads("supported")
+                    .filter_map(FunctionVariant::as_scalar)
                     .next()
                     .is_some(),
                 "{return_type}"
@@ -1212,14 +1165,16 @@ scalar_functions:
             let file = ExtensionFile::create(raw).unwrap();
             assert!(
                 file.extension()
-                    .scalar_function_overloads("unsupported")
+                    .function_overloads("unsupported")
+                    .filter_map(FunctionVariant::as_scalar)
                     .next()
                     .is_none(),
                 "{return_type}"
             );
             assert!(
                 file.extension()
-                    .scalar_function_overloads("supported")
+                    .function_overloads("supported")
+                    .filter_map(FunctionVariant::as_scalar)
                     .next()
                     .is_some(),
                 "{return_type}"
@@ -1243,7 +1198,8 @@ scalar_functions:
         let file = ExtensionFile::create(raw).unwrap();
         let function = file
             .extension()
-            .scalar_function_overloads("derive")
+            .function_overloads("derive")
+            .filter_map(FunctionVariant::as_scalar)
             .next()
             .unwrap();
         let ReturnType {
@@ -1315,13 +1271,19 @@ scalar_functions:
                 }
             }
             assert_eq!(
-                file.extension().scalar_functions().count(),
+                file.extension()
+                    .functions()
+                    .filter_map(FunctionVariant::as_scalar)
+                    .count(),
                 expected_counts.values().sum::<usize>(),
                 "{urn}"
             );
             for (name, expected) in expected_counts {
                 assert_eq!(
-                    file.extension().scalar_function_overloads(name).count(),
+                    file.extension()
+                        .function_overloads(name)
+                        .filter_map(FunctionVariant::as_scalar)
+                        .count(),
                     expected,
                     "{urn}/{name}"
                 );
@@ -1346,7 +1308,8 @@ scalar_functions:
             Urn::from_str("extension:io.substrait:functions_arithmetic").unwrap();
 
         let add = registry
-            .get_scalar_function(&functions_arithmetic_urn, "add:i8_i8")
+            .get_function(&functions_arithmetic_urn, "add:i8_i8")
+            .and_then(FunctionVariant::as_scalar)
             .expect("add:i8_i8 should exist");
 
         let mut ctx = super::super::extensions::TypeContext::default();

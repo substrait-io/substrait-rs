@@ -20,7 +20,7 @@ use crate::{
         Anchor, Context as _,
         context::ContextError,
         proto::extensions::SimpleExtensionUrn,
-        text::simple_extensions::{Registry, ScalarFunctionVariant},
+        text::simple_extensions::{FunctionVariant, Registry},
     },
     proto::extensions::{
         SimpleExtensionDeclaration,
@@ -129,27 +129,28 @@ impl<'r> PlanExtensions<'r> {
         }
     }
 
-    /// Resolve a function reference from the plan, such as the
-    /// `function_reference` of a scalar function expression, to its definition
-    /// in the registry.
+    /// Resolve a function anchor to its scalar or aggregate implementation.
     ///
-    /// Function anchors are shared by all kinds of functions. This lookup searches
-    /// only scalar functions and returns [PlanExtensionsError::UnknownScalarFunction]
-    /// if the declared signature has no matching scalar definition.
-    pub fn scalar_function(
+    /// All function kinds share an anchor namespace. The declared signature identifies
+    /// the implementation without requiring the caller to know its kind in advance.
+    /// Resolution remains lazy: an unknown signature is reported when looked up.
+    pub fn function(
         &self,
         function_reference: u32,
-    ) -> Result<&'r ScalarFunctionVariant, PlanExtensionsError> {
+    ) -> Result<&'r FunctionVariant, PlanExtensionsError> {
         let function_anchor = Anchor::new(function_reference);
-        let Declaration { urn_anchor, name } = self
+        let Declaration {
+            urn_anchor,
+            name: signature,
+        } = self
             .functions
             .get(&function_anchor)
             .ok_or(PlanExtensionsError::UndeclaredFunction(function_anchor))?;
         let urn = &self.simple_extensions[urn_anchor];
-        self.registry.get_scalar_function(urn, name).ok_or_else(|| {
-            PlanExtensionsError::UnknownScalarFunction {
+        self.registry.get_function(urn, signature).ok_or_else(|| {
+            PlanExtensionsError::UnknownFunction {
                 urn: urn.clone(),
-                signature: name.clone(),
+                signature: signature.to_string(),
             }
         })
     }
@@ -188,12 +189,12 @@ pub enum PlanExtensionsError {
     #[error("no extension function is declared with anchor `{0}`")]
     UndeclaredFunction(Anchor<ExtensionFunction>),
 
-    /// The registry has no scalar function with the declared signature.
-    #[error("scalar function `{signature}` not found in `{urn}`")]
-    UnknownScalarFunction {
+    /// The registry has no function of any supported kind with the declared signature.
+    #[error("function `{signature}` not found in `{urn}`")]
+    UnknownFunction {
         /// The URN of the declared simple extension.
         urn: Urn,
-        /// The declared function signature, such as `add:i32_i32`.
+        /// The declared function signature.
         signature: String,
     },
 }
@@ -264,17 +265,17 @@ scalar_functions:
             extensions.add_declaration(declare(mapping_type)).unwrap();
         }
 
-        let distance = extensions.scalar_function(7).unwrap();
+        let distance = extensions.function(7).unwrap();
         assert_eq!(distance.signature(), "distance:u!point_u!point");
         assert_eq!(
-            extensions.scalar_function(8),
-            Err(PlanExtensionsError::UnknownScalarFunction {
+            extensions.function(8),
+            Err(PlanExtensionsError::UnknownFunction {
                 urn: Urn::from_str(URN).unwrap(),
                 signature: "distance:fp64_fp64".to_string(),
             })
         );
         assert_eq!(
-            extensions.scalar_function(9),
+            extensions.function(9),
             Err(PlanExtensionsError::UndeclaredFunction(Anchor::new(9)))
         );
     }
@@ -305,8 +306,8 @@ scalar_functions:
             assert_eq!(declaration.urn_anchor, Anchor::new(1));
         }
         assert_eq!(
-            extensions.scalar_function(127),
-            Err(PlanExtensionsError::UnknownScalarFunction {
+            extensions.function(127),
+            Err(PlanExtensionsError::UnknownFunction {
                 urn: Urn::from_str(&urn).unwrap(),
                 signature: "unknown:i32".to_string(),
             })

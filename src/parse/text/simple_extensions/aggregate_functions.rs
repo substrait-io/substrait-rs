@@ -11,7 +11,6 @@ use crate::text::simple_extensions::{
 
 use super::argument::ArgumentsItem;
 use super::extensions::TypeContext;
-use super::function_signature;
 use super::return_type::ReturnType;
 use super::scalar_functions::{
     NullabilityHandling, Options, ScalarFunctionError, ScalarFunctionVariant, VariadicBehavior,
@@ -38,7 +37,7 @@ pub enum AggregateFunctionError {
     FunctionError(#[from] ScalarFunctionError),
 }
 
-/// An aggregate function implementation (overload), identified by its [signature](Self::signature).
+/// An aggregate function implementation (overload), identified by [`super::FunctionVariant::signature`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct AggregateFunctionVariant {
     /// Function name
@@ -105,13 +104,6 @@ impl AggregateFunctionVariant {
             .into_iter()
             .map(|impl_| Self::from_raw_impl(&raw.name, raw.description.as_deref(), impl_, ctx))
             .collect()
-    }
-
-    /// This implementation's function signature, such as `avg:fp64`.
-    ///
-    /// See <https://substrait.io/extensions/#function-signature>.
-    pub fn signature(&self) -> String {
-        function_signature(&self.name, &self.args)
     }
 
     /// Parse one implementation from raw YAML with the provided type context.
@@ -202,7 +194,9 @@ fn parse_max_set(value: f64) -> Result<u64, AggregateFunctionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::text::simple_extensions::{ExtensionFile, SimpleExtensionsError};
+    use crate::parse::text::simple_extensions::{
+        ExtensionFile, FunctionVariant, SimpleExtensionsError,
+    };
     use crate::text::simple_extensions::{Maxset, Ordered, ReturnValue, Type as RawType};
 
     fn raw_impl() -> RawImpl {
@@ -264,7 +258,6 @@ mod tests {
 
         assert_eq!(function.name, "count");
         assert_eq!(function.description, Some("Count values.".to_string()));
-        assert_eq!(function.signature(), "count:");
         assert!(!function.ordered);
         assert_eq!(function.max_set, None);
     }
@@ -311,7 +304,11 @@ aggregate_functions:
 "
             );
             let file = ExtensionFile::read_from_str(&yaml).unwrap();
-            let function = file.extension().get_aggregate_function("example:").unwrap();
+            let function = file
+                .extension()
+                .get_function("example:")
+                .and_then(FunctionVariant::as_aggregate)
+                .unwrap();
             assert_eq!(function.max_set, Some(value));
         }
     }

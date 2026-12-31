@@ -12,6 +12,7 @@
 //! * [`CustomType`] / [`Type`] – type definitions and type expressions.
 //! * [`ScalarFunctionVariant`] – parsed scalar function implementations, one per signature.
 //! * [`AggregateFunctionVariant`] – parsed aggregate function implementations, one per signature.
+//! * [`FunctionVariant`] – a function implementation of any supported kind.
 //! * [`Registry`] – a reusable lookup structure that stores validated extension
 //!   files and exposes typed access to their contents.
 
@@ -22,6 +23,7 @@ pub mod argument;
 mod boolean_expr;
 mod extensions;
 mod file;
+mod functions;
 mod registry;
 mod return_type;
 mod scalar_functions;
@@ -32,6 +34,7 @@ pub use aggregate_functions::AggregateFunctionVariant;
 pub use boolean_expr::{BooleanExpr, ComparisonOp};
 pub use extensions::SimpleExtensions;
 pub use file::ExtensionFile;
+pub use functions::FunctionVariant;
 pub use registry::Registry;
 pub use return_type::{Assignment, AssignmentValue, ReturnType};
 pub use scalar_functions::{NullabilityHandling, Options, ScalarFunctionVariant, VariadicBehavior};
@@ -42,7 +45,6 @@ pub use types::{
 };
 
 use crate::urn::Urn;
-use argument::ArgumentsItem;
 
 /// Errors for converting from YAML to [SimpleExtensions].
 #[derive(Debug, Error)]
@@ -87,16 +89,4 @@ pub enum SimpleExtensionsError {
         /// The repeated function signature, such as `add:i32_i32`
         signature: String,
     },
-}
-
-/// The signature of a function implementation, such as `add:i32_i32`.
-///
-/// See <https://substrait.io/extensions/#function-signature>.
-fn function_signature(name: &str, args: &[ArgumentsItem]) -> String {
-    let argument_signature = args
-        .iter()
-        .map(ArgumentsItem::short_name)
-        .collect::<Vec<_>>()
-        .join("_");
-    format!("{name}:{argument_signature}")
 }
